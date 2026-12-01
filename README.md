@@ -118,6 +118,51 @@ def create_booking(state):
 
 The state can be a dict, a `TypedDict`, a dataclass or a Pydantic model. Only the checked keys are saved. For a node that writes outside Postgres, use `@verilays.langgraph(system=..., verify=fn)`, which saves the whole state as the arguments.
 
+### Using Google Calendar?
+
+When the tool books into a calendar, use `verilays.action.google_calendar` and let the worker read the event back:
+
+```python
+@verilays.action.google_calendar(fields_to_compare={"start": "start_time", "attendee_email": "email"})
+def book_visit(start_time, email):
+    calendar.events().insert(...)
+```
+
+The worker needs `GOOGLE_APPLICATION_CREDENTIALS` and `VERILAYS_GOOGLE_CALENDAR`, the calendar's id ([how to set them up](#giving-the-worker-access-to-the-calendar)). It only reads. Without a `lookup_field` (an event id the tool returns or takes), the event is found by its start time and attendee email.
+
+- **A cancel tool:** `exists=False` is verified once the event is gone or cancelled. A live event still there at the deadline is a mismatch.
+- **Cancelled right after booking?** `count_cancelled=True` keeps a cancelled event counting as created. Google guarantees a deleted event keeps only its id, except on the organizer's own calendar, so on a guest's calendar a cancelled event may not be found by its start time.
+- **Two bookings in one slot:** `duplicate_fields=["start"]` marks the second booking of a slot as a duplicate, even for another person. `duplicate_window` (default `"1m"`) is how far apart they can be. Times are compared as the tool passed them.
+
+#### Giving the worker access to the calendar
+
+The worker signs in to Google as a service account, and you share the calendar with it.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the **Google Calendar API**.
+2. Under IAM & Admin → Service Accounts, create a service account. It needs no roles. Its address looks like `verilays-reader@YOUR_PROJECT.iam.gserviceaccount.com`.
+3. In Google Calendar on a computer (the phone app can't do this), open the calendar's settings → **Shared with** → add that address with **See all event details**.
+4. Give the worker credentials for it, with a key file or without one.
+
+**With a key file:** open the service account → Keys → Add key → JSON. Set `GOOGLE_APPLICATION_CREDENTIALS` to the file's path, and keep the file out of git.
+
+**Without a key file**, for example when Google says *"Service account key creation is disabled"*, as many organizations do by default. You don't need to turn that policy off. Sign in as yourself and let your sign-in act as the service account, with the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install):
+
+```
+gcloud auth login
+gcloud services enable calendar-json.googleapis.com iamcredentials.googleapis.com --project=YOUR_PROJECT
+gcloud iam service-accounts add-iam-policy-binding verilays-reader@YOUR_PROJECT.iam.gserviceaccount.com --member=user:YOU@example.com --role=roles/iam.serviceAccountTokenCreator --project=YOUR_PROJECT
+gcloud auth application-default login --impersonate-service-account=verilays-reader@YOUR_PROJECT.iam.gserviceaccount.com
+export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/gcloud/application_default_credentials.json"
+```
+
+That path is for macOS and Linux. The new permission can take a few minutes: until then Google answers `Permission 'iam.serviceAccounts.getAccessToken' denied`. It rests on your own sign-in, so it fits your computer better than an unattended server.
+
+**If something is off:**
+
+- `404 Not Found` for the calendar: it isn't shared with the service account, or `VERILAYS_GOOGLE_CALENDAR` isn't its id.
+- Bookings that reach the calendar as invitations: in that account's Google Calendar, Settings → Event settings → "Add invitations to my calendar" → **From everyone**.
+- Google Calendar doesn't add an invitation sent to `name+tag@gmail.com`. Invite the mailbox's own address.
+
 ### Using Langfuse?
 
 When a tool runs inside a Langfuse trace, its action is linked to that trace and tool call. Install the extra and give the worker your Langfuse keys:
