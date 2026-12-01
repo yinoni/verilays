@@ -12,7 +12,7 @@ from verilays.systems import google_calendar
 from verilays.tester.settings import REQUIRED, MissingSettings, SettingsError, load
 from verilays.tester.notes import Notes
 from verilays.tester.run import CalendarDown, StoreDown, booked_times, check_store, summary
-from verilays.tester.slot import test_slot
+from verilays.tester.slot import possible_slots, test_slot
 from tests.conftest import DSN
 from tests.test_google_calendar import FakeCalendar
 from verilays.worker import run_once
@@ -151,3 +151,33 @@ def test_no_confirmed_booking_says_there_is_nothing_to_check(db):
 def test_an_unreachable_store_stops_before_any_call():
     with pytest.raises(StoreDown):
         check_store("postgresql://nobody:nothing@localhost:1/none")
+
+
+def jerusalem(month, day, hour=9, year=2026):
+    return datetime.datetime(year, month, day, hour, tzinfo=ZoneInfo("Asia/Jerusalem"))
+
+
+@pytest.mark.parametrize("now, expected", [
+    # Tuesday morning: tonight is still one of the two.
+    (jerusalem(12, 1), [jerusalem(12, 1, 18), jerusalem(12, 8, 18)]),
+    # Tuesday evening: tonight has passed.
+    (jerusalem(12, 1, 19), [jerusalem(12, 8, 18), jerusalem(12, 15, 18)]),
+    # Saturday, across the week boundary.
+    (jerusalem(12, 5), [jerusalem(12, 8, 18), jerusalem(12, 15, 18)]),
+    # Monday: tomorrow, or a week after it.
+    (jerusalem(11, 30), [jerusalem(12, 1, 18), jerusalem(12, 8, 18)]),
+    # Across the year.
+    (jerusalem(12, 31), [jerusalem(1, 5, 18, year=2027), jerusalem(1, 12, 18, year=2027)]),
+])
+def test_next_tuesday_evening_can_mean_either_of_the_next_two_tuesdays(now, expected):
+    assert possible_slots("next tuesday evening around six", now) == expected
+
+
+def test_the_day_after_tomorrow_is_one_date():
+    assert possible_slots("the day after tomorrow in the morning around ten", jerusalem(12, 31, 23)) == [
+        jerusalem(1, 2, 10, year=2027)]
+
+
+def test_a_phrase_nobody_defined_is_an_error():
+    with pytest.raises(KeyError):
+        possible_slots("sometime soon", jerusalem(12, 1))
