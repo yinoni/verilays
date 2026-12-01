@@ -10,9 +10,9 @@ import verilays
 from verilays.cli import main
 from verilays.systems import google_calendar
 from verilays.tester.settings import REQUIRED, MissingSettings, SettingsError, load
-from verilays.tester.notes import Notes
-from verilays.tester.run import CalendarDown, StoreDown, booked_times, check_store, summary
-from verilays.tester.slot import possible_slots, test_slot
+from verilays.tester.run import CalendarDown, StoreDown, booked_times, check_store
+from verilays.tester.slot import first_free, possible_slots
+from verilays.tester.scenarios import scenario_dates
 from tests.conftest import DSN
 from tests.test_google_calendar import FakeCalendar
 from verilays.worker import run_once
@@ -32,20 +32,31 @@ def test_every_missing_setting_is_named():
         load(env)
 
 
-def test_the_slot_is_a_working_day_a_few_days_ahead_at_ten():
-    tuesday = datetime.date(2026, 12, 1)
-    assert test_slot(tuesday) == datetime.datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("Asia/Jerusalem"))  # Fri, Sat skipped
-    assert test_slot(datetime.date(2026, 12, 6)).date() == datetime.date(2026, 12, 9)
+def test_a_slot_is_the_first_working_day_from_there_with_that_hour_free():
+    assert first_free(datetime.date(2026, 12, 4), 10, set()) == jerusalem(12, 6, 10)  # Friday, Saturday skipped
+    assert first_free(datetime.date(2026, 12, 6), 10, {jerusalem(12, 6, 10)}) == jerusalem(12, 7, 10)
+    assert first_free(datetime.date(2026, 12, 6), 12, {jerusalem(12, 6, 10)}) == jerusalem(12, 6, 12)
+
+
+def test_the_scenario_dates_are_a_few_days_ahead_and_never_today():
+    dates = scenario_dates(jerusalem(12, 1), set())  # a Tuesday
+    # Thursday is 2 days ahead, but the day after it is a Friday, and the change of mind moves there.
+    assert dates["loose"] == "next sunday evening around six"
+    assert (dates["race"], dates["hang_up"]) == (jerusalem(12, 6, 10), jerusalem(12, 7, 12))
+    for day in range(1, 8):
+        now = jerusalem(12, day)
+        assert now.date() not in [slot.date() for slot in possible_slots(scenario_dates(now, set())["loose"], now)]
+
+
+def test_scenario_dates_avoid_times_that_already_have_an_invite():
+    dates = scenario_dates(jerusalem(12, 1), {jerusalem(12, 6, 18), jerusalem(12, 6, 10)})
+    assert dates["loose"] == "next monday evening around six"
+    assert dates["race"] == jerusalem(12, 7, 10)
 
 
 def test_a_plus_address_is_refused_because_google_calendar_never_adds_its_invites():
     with pytest.raises(SettingsError, match=r"VERILAYS_TESTER_EMAIL.*without a \+"):
         load({**ENV, "VERILAYS_TESTER_EMAIL": "tests+calls@gmail.com"})
-
-
-def test_a_day_that_already_has_an_invite_is_skipped():
-    today = datetime.date(2026, 12, 1)
-    assert test_slot(today, taken={test_slot(today)}).date() == datetime.date(2026, 12, 7)
 
 
 def invite(event_id, start, email, status="confirmed"):
@@ -71,17 +82,6 @@ def test_an_unreadable_calendar_is_reported_by_name(monkeypatch):
     monkeypatch.setattr(google_calendar, "_service", refused)
     with pytest.raises(CalendarDown, match="VERILAYS_GOOGLE_CALENDAR.*404"):
         booked_times("calendar-id", "tests@example.com", since=datetime.datetime(2026, 12, 1, tzinfo=ZoneInfo("UTC")))
-
-
-def test_a_line_that_could_not_book_is_reported_as_such(db):
-    text = summary(DSN, "no-such-run", "completed", Notes(ended=True, refused=True), "t@example.com", sleep=None)
-    assert "couldn't book on the call" in text
-
-
-def test_a_time_that_already_had_an_invite_gets_no_verdict(db):
-    notes = Notes(booked=SLOT, cancelled=True, ended=True, already_there=True)
-    text = summary(DSN, "no-such-run", "completed", notes, "t@example.com", sleep=None)
-    assert "already had an invite" in text and "can't be checked" in text
 
 
 def run_command(monkeypatch, env, *args):
@@ -132,20 +132,6 @@ def test_one_pass_can_check_a_single_run(db):
 
 
 SLOT = datetime.datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("Asia/Jerusalem"))
-
-
-def test_a_booking_the_caller_never_cancelled_is_warned_about(db):
-    text = summary(DSN, "no-such-run", "completed", Notes(booked=SLOT, ended=True), "tests+v1@example.com", sleep=None)
-    assert "may still be on their calendar" in text and "tests+v1@example.com" in text
-
-
-def test_a_booking_that_could_not_be_recorded_says_so_instead_of_printing_nothing(db):
-    text = summary(DSN, "no-such-run", "completed", Notes(booked=SLOT, cancelled=True), "t@example.com", sleep=None)
-    assert "nothing was recorded" in text
-
-
-def test_no_confirmed_booking_says_there_is_nothing_to_check(db):
-    assert "nothing to check" in summary(DSN, "x", "completed", Notes(ended=True), "t@example.com", sleep=None)
 
 
 def test_an_unreachable_store_stops_before_any_call():

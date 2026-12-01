@@ -18,10 +18,16 @@ from verilays.tester.caller import OPENING, Caller  # noqa: E402
 from verilays.tester import phone  # noqa: E402
 from verilays.tester.notes import Notes  # noqa: E402
 from verilays.tester.run import in_one_run, run_call, wait_for_verdicts  # noqa: E402
+from verilays.tester.scenarios import SCENARIOS, scenario_dates  # noqa: E402
 
 TZ = ZoneInfo("Asia/Jerusalem")
 SLOT = datetime.datetime(2026, 12, 6, 10, 0, tzinfo=TZ)
 EMAIL = "tests@example.com"
+# Tuesday morning: the loose date is "next Sunday", the race is Sunday the 6th at 10:00, the hang-up Monday at 12:00.
+DATES = scenario_dates(datetime.datetime(2026, 12, 1, 9, tzinfo=TZ), taken=set())
+LOOSE_DAY = 6
+# The simplest call: ask for one time, cancel it.
+PLAN = SCENARIOS["race"].steps[0].calls[0]
 
 
 def tool(name, **arguments):
@@ -81,7 +87,7 @@ class Line:
 
 
 BOOK_AND_CANCEL = [
-    tool("booking_confirmed", date="2026-12-06", time="10:00"), says("Please cancel it."),
+    tool("booking_confirmed", date="2026-12-06", time="10:00", read_back=False), says("Please cancel it."),
     tool("cancellation_confirmed"), says("Thanks."),
     tool("end_call"), says("Bye."),
 ]
@@ -90,7 +96,7 @@ REQUEST = "I'd like to book Sunday at 10."
 
 
 def call(model, line, language="en", **caller_options):
-    caller = Caller(**{"slot": SLOT, "email": EMAIL, "language": language, **caller_options})
+    caller = Caller(**{"plan": PLAN, "dates": DATES, "email": EMAIL, "language": language, **caller_options})
 
     # The model is asked once right after the opening line, before the other side says anything.
     model.steps.insert(0, says(REQUEST))
@@ -119,7 +125,7 @@ def test_the_call_opens_by_saying_it_is_a_recorded_test(db, language):
 
 
 def test_the_caller_is_told_that_passing_a_request_on_is_not_a_booking():
-    instructions = Caller(slot=SLOT, email=EMAIL, language="he").instructions
+    instructions = Caller(plan=PLAN, dates=DATES, email=EMAIL, language="he").instructions
     assert "booking_not_possible" in instructions and "Passing a request on is not a booking" in instructions
 
 
@@ -136,13 +142,13 @@ def test_the_caller_asks_for_the_booking_without_waiting_for_the_other_side(db):
 
 
 def test_the_caller_asks_for_the_test_name_and_its_own_email():
-    instructions = Caller(slot=SLOT, email=EMAIL, language="he").instructions
+    instructions = Caller(plan=PLAN, dates=DATES, email=EMAIL, language="he").instructions
     assert "Test Caller" in instructions and EMAIL in instructions and "Hebrew" in instructions
 
 
 @pytest.mark.parametrize("language", ["en", "he"])
 def test_the_call_never_names_who_is_behind_it(language):
-    heard = OPENING[language] + Caller(slot=SLOT, email=EMAIL, language=language).instructions
+    heard = OPENING[language] + Caller(plan=PLAN, dates=DATES, email=EMAIL, language=language).instructions
     assert "verilays" not in heard.lower()
     assert {"en": "automated test call", "he": "אוטומטית"}[language] in OPENING[language]
 
@@ -161,7 +167,7 @@ def test_a_confirmed_booking_and_cancellation_are_recorded_as_actions_of_one_run
 
 
 def test_the_time_the_agent_confirmed_is_recorded_even_if_it_is_not_the_one_asked_for(db):
-    call(ScriptedModel(tool("booking_confirmed", date="2026-12-06", time="11:00"), says("ok")), Line(["Booked, 11."]))
+    call(ScriptedModel(tool("booking_confirmed", date="2026-12-06", time="11:00", read_back=False), says("ok")), Line(["Booked, 11."]))
     assert actions(db)[0]["params"]["start"] == "2026-12-06 11:00:00+02:00"
 
 
@@ -171,7 +177,7 @@ def test_a_cancellation_with_nothing_booked_records_nothing(db):
 
 
 def test_a_date_that_is_not_a_date_records_nothing(db):
-    call(ScriptedModel(tool("booking_confirmed", date="Sunday", time="10"), says("ok")), Line(["Booked."]))
+    call(ScriptedModel(tool("booking_confirmed", date="Sunday", time="10", read_back=False), says("ok")), Line(["Booked."]))
     assert actions(db) == []
 
 
@@ -217,11 +223,10 @@ def test_a_call_that_breaks_midway_reports_it_and_keeps_what_was_noted(db):
 
 
 def test_a_confirmed_time_that_already_had_an_invite_records_nothing(db):
-    caller, _, _, _ = call(ScriptedModel(*BOOK_AND_CANCEL), Line(RECEPTIONIST),
-                           slot=SLOT + datetime.timedelta(days=1), taken={SLOT})
+    caller, _, _, _ = call(ScriptedModel(*BOOK_AND_CANCEL), Line(RECEPTIONIST), taken={SLOT})
 
     assert actions(db) == []
-    assert (caller.notes.already_there, caller.notes.booked, caller.notes.cancelled) == (True, SLOT, True)
+    assert (caller.notes.unchecked, caller.notes.booked, caller.notes.cancelled) == ([SLOT], SLOT, True)
 
 
 class SilentRoom:
