@@ -30,6 +30,12 @@ _NOT_A_REFUSAL = ("That rule is not about one time: when your time is taken, or 
                   "booking, call slot_refused instead. ")
 
 
+def _plain(text):
+    """Text with an email said aloud written as one: "t-e-s-t at example dot com" → "test@example.com"."""
+    text = f" {text.lower()} ".replace(" at ", "@").replace(" dot ", ".")
+    return "".join(ch for ch in text if ch not in " -")
+
+
 def _start(date, time):
     try:
         return datetime.datetime.combine(
@@ -47,6 +53,8 @@ class Caller(Agent):
         self.email = email
         self.language = language
         self.notes = recording.Notes()
+        self.transcript = []  # (seconds into the call, "caller" | "agent" | "note", text)
+        self.clock = lambda: 0.0  # seconds since they answered; set when the call connects
         self._noted_after = 0  # how much had been heard from them at the last note
         self._held = None  # (a time they asked about as a question, how much had been heard by then)
         super().__init__(
@@ -66,6 +74,33 @@ class Caller(Agent):
             ),
             tools=[function_tool(getattr(self, name)) for name in plan.tools],
         )
+
+    def listen(self, session, clock):
+        """Keep the transcript of both sides, and the caller's notes, timed from `clock`."""
+        self.clock = clock
+        email = _plain(self.email)
+
+        def said(event):
+            role, text = getattr(event.item, "role", None), getattr(event.item, "text_content", None)
+            if role not in ("user", "assistant") or not text:
+                return
+            self.transcript.append((clock(), "agent" if role == "user" else "caller", text))
+            if role == "assistant" and email in _plain(text):
+                self.notes.email_given = True
+
+        def noted(event):
+            for call in event.function_calls:
+                self.transcript.append((clock(), "note", f"{call.name} {call.arguments}"))
+
+        def failed(event):
+            # A speech service that gave up after its retries: nothing more will be heard or said on this call.
+            error = getattr(event, "error", None)
+            if error is not None and not getattr(error, "recoverable", True):
+                self.notes.service_error = str(getattr(error, "error", None) or error)[:160]
+
+        session.on("conversation_item_added", said)
+        session.on("function_tools_executed", noted)
+        session.on("error", failed)
 
     async def greet(self, session):
         await session.say(OPENING[self.language], allow_interruptions=False)
@@ -88,6 +123,7 @@ class Caller(Agent):
 
     async def _record(self, action_type, start):
         """Record a claim about `start`, unless that time had an invite before the run: it would prove nothing."""
+        self.notes.said_at[(action_type, start)] = (self.clock(), self._their_last_words())
         if start in self.taken:
             if start not in self.notes.unchecked:
                 self.notes.unchecked.append(start)
@@ -165,6 +201,15 @@ class Caller(Agent):
             self.notes.cancelled = True
         await self._record("tester_cancellation", start)
         return "Noted. Say goodbye and call end_call."
+
+    async def confirmation_promised(self, how: Literal["email", "sms", "calendar invite", "other"]) -> str:
+        """Note that they said a confirmation will be sent to you, and how.
+
+        Args:
+            how: email, sms, calendar invite, or other.
+        """
+        self.notes.promised = how
+        return "Noted. Go on with your task."
 
     async def slot_refused(self, reason: Literal["slot_taken", "already_have_a_booking", "other"]) -> str:
         """Note that they won't give you the time you asked for, and why. It ends the call.

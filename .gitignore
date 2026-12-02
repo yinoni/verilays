@@ -15,3 +15,6 @@ htmlcov/
 .DS_Store
 
 .claude/settings.local.json
+
+# verilays tester run output (reports, recordings, transcripts)
+verilays-tester-runs/

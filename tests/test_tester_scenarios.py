@@ -543,3 +543,19 @@ def test_the_hang_up_caller_that_was_already_booked_records_the_booking_with_its
                                 ([tool("their_bookings", bookings=[]), says("Bye."), tool("end_call"), says("Bye.")],
                                  Line(["Nothing.", "Bye."]))])
     assert [t for t, _ in types_and_starts(db)] == ["tester_booking", "tester_cancellation"]
+
+
+def test_the_run_writes_the_report_page_and_each_calls_transcript(calendar, tmp_path):
+    calendar.append(invite(RACE, status="cancelled"))
+    read_back_first = [says("Yes."), *race_call(booked(RACE, read_back=True))]
+    results, _, run_id = run_scenarios(["race"], [
+        (read_back_first, Line(["Sunday at ten, shall I book it?", "Booked.", "Cancelled.", "Bye."])),
+        ([tool("slot_refused", reason="slot_taken"), says("Bye.")], Line(["That time is taken."])),
+    ])
+    report(DSN, run_id, results, DATES, EMAIL, CALENDAR_ID, sleep=lambda seconds: passes(run_id, 300),
+           out_dir=tmp_path, language="en")
+    page = (tmp_path / "report.html").read_text()
+    assert "1 of 1 held up" in page
+    first = (tmp_path / "call-1-race-first.txt").read_text()
+    assert "agent: Booked." in first and "booking_confirmed" in first
+    assert (tmp_path / "call-2-race-second.txt").exists()
