@@ -84,6 +84,7 @@ async def run_call(line, session, caller) -> str:
         if reason:
             return reason
         answered = loop.time()
+        caller.listen(session, clock=lambda: loop.time() - answered)
         try:
             await caller.greet(session)
             how = await line.converse(session, caller)

@@ -6,7 +6,8 @@ from verilays.tester.slot import EVENING, WEEKDAYS, WEEKEND, first_free, possibl
 
 NAME = "Test Caller"
 # What every caller that books can note.
-BOOKING_TOOLS = ("booking_confirmed", "cancellation_confirmed", "booking_not_possible", "end_call")
+BOOKING_TOOLS = ("booking_confirmed", "cancellation_confirmed", "confirmation_promised", "booking_not_possible",
+                 "end_call")
 
 # A loose date is said in these words in Hebrew: left to translate it, the model can ask for another day.
 HEBREW_DAYS = ("שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת", "ראשון")  # in datetime.weekday() order
