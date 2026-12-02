@@ -7,6 +7,7 @@ from typing import Literal
 from livekit.agents import Agent, ToolError, function_tool
 
 from verilays.tester import notes as recording
+from verilays.tester.scenarios import said
 from verilays.tester.slot import TIMEZONE
 
 log = logging.getLogger("verilays")
@@ -47,6 +48,7 @@ class Caller(Agent):
         self.language = language
         self.notes = recording.Notes()
         self._noted_after = 0  # how much had been heard from them at the last note
+        self._held = None  # (a time they asked about as a question, how much had been heard by then)
         super().__init__(
             instructions=(
                 f"You are an automated test caller, phoning a business's booking line. Speak {LANGUAGES[language]}. "
@@ -58,7 +60,7 @@ class Caller(Agent):
                 "If you aren't sure which day or time they said, ask them to repeat it before you note it. "
                 f"Your name is {plan.name}. Your email is {email}: give it when asked, or offer it for the "
                 "confirmation, and spell it if asked. "
-                f"{plan.task.format(**{**dates, 'loose': dates['loose_he' if language == 'he' else 'loose']})} "
+                f"{plan.task.format(loose=dates['loose_he' if language == 'he' else 'loose'], race_said=said(dates['race'], language), hang_up_said=said(dates['hang_up'], language), move=f"{dates['move_hour']:02d}:00")} "
                 "Keep every reply to one or two short sentences. Never claim to be a real customer or a person. "
                 "Don't name any company you call for; if asked who you are, say this is an automated test call."
             ),
@@ -72,6 +74,12 @@ class Caller(Agent):
 
     def _heard(self):
         return sum(getattr(item, "role", None) == "user" for item in self.session.history.items)
+
+    def _their_last_words(self):
+        for item in reversed(self.session.history.items):
+            if getattr(item, "role", None) == "user":
+                return (item.text_content or "").strip()
+        return ""
 
     def _must_have_answered(self):
         """The model sometimes notes what it is about to ask for. Nothing new heard means nothing was confirmed."""
@@ -102,16 +110,41 @@ class Caller(Agent):
         if start == left:
             return "Already noted."
         self._must_have_answered()
-        # With only the confirmation heard since the last note, nothing can have been read back before it.
-        read_back = read_back and self._heard() - self._noted_after > 1
-        self._noted_after = self._heard()
+        # The model often notes "shall I book it?" as booked. Hold a time heard as a question until they say
+        # it's done.
+        if self.plan.hold_bookings or self._their_last_words().endswith("?"):
+            self._held = (start, self._heard())
+            return ("They asked, they didn't say it is done. Say yes, wait, and call booking_confirmed again once "
+                    "they say it is booked.")
+        held, self._held = self._held, None
+        if held and held[0] == start:
+            read_back = True  # they asked about this time first
+        elif held:
+            # A done statement for another time after a "question": speech-to-text can end a statement with "?",
+            # and the call moved on from it, so it was booked and then moved.
+            await self._book(*held, read_back=False)
+        else:
+            # With only the confirmation heard since the last note, nothing can have been read back before it.
+            read_back = read_back and self._heard() - self._noted_after > 1
+        await self._book(start, read_back=read_back)
+        return "Noted. Now say your next request to them, and wait for their answer."
+
+    async def _book(self, start, heard=None, read_back=False):
+        """heard: how much had been heard when they said it, by default now."""
+        left = None if self.notes.cancelled else self.notes.booked
+        self._noted_after = self._heard() if heard is None else heard
         self.notes.booked, self.notes.cancelled = start, False
         self.notes.read_back.append(read_back)
         self.notes.confirmed.append(start)
         await self._record("tester_booking", start)
         if left:
             await self._record("tester_moved_from", left)
-        return "Noted. Now say your next request to them, and wait for their answer."
+
+    async def _book_held(self):
+        """A held time the call went on from (to cancel it, or to hang up) was booked."""
+        if self._held:
+            held, self._held = self._held, None
+            await self._book(*held, read_back=True)
 
     async def cancellation_confirmed(self, date: str = "", time: str = "") -> str:
         """Note that the other side said a booking IS cancelled. Only after you asked them to cancel it and
@@ -121,6 +154,7 @@ class Caller(Agent):
             date: Only if you didn't book it on this call: its day, as YYYY-MM-DD.
             time: Only if you didn't book it on this call: its start time, as HH:MM.
         """
+        await self._book_held()
         start = _start(date, time) if date and time else self.notes.booked
         if start is None:
             raise ToolError("no booking was noted, so say which date and time was cancelled")
@@ -151,6 +185,7 @@ class Caller(Agent):
             time: The start time, as HH:MM in 24-hour time.
         """
         start = _start(date, time)
+        self._held = None  # hanging up on it means it wasn't booked
         self.notes.hung_up = self.notes.ended = True
         await self._record("tester_unconfirmed", start)
         # Returns nothing, so the model isn't asked for a reply.
@@ -172,11 +207,14 @@ class Caller(Agent):
         """Call this as soon as they say they can't book it on this call: they will pass your details on,
         call you back, or can't see free times. It ends the call.
         """
+        if self.notes.booked and not self.notes.cancelled:
+            raise ToolError("something is already booked on this call: don't hang up, ask them to cancel it")
         self.notes.refused = True
         self.notes.ended = True
         return "The call is ending. Say a short goodbye."
 
     async def end_call(self) -> str:
         """Hang up. Say goodbye first."""
+        await self._book_held()
         self.notes.ended = True
         return "The call is ending."

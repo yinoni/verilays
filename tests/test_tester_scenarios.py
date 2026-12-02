@@ -464,3 +464,82 @@ def test_the_hang_up_caller_gives_its_details_without_saying_yes():
     plan = SCENARIOS["hang-up"].steps[0].calls[0]
     instructions = Caller(plan=plan, dates=DATES, email=EMAIL, language="en").instructions
     assert "before they have your name and email, give those without saying yes" in instructions
+
+
+def test_once_something_is_booked_cannot_book_does_not_end_the_call(calendar):
+    # E.g. they won't move it: the booking is still there, so the caller must ask to cancel it, not hang up.
+    steps = [booked(at(6, 18)), says("Move it to 11."), tool("booking_not_possible"), says("Then please cancel it."),
+             tool("cancellation_confirmed"), says("Thanks."), tool("end_call"), says("Bye.")]
+    results, log, run_id = run_scenarios(["change-of-mind", "race"], [
+        (steps, Line(["Booked, six.", "I can't move it.", "Cancelled.", "Bye."])),
+        ([tool("slot_refused", reason="slot_taken"), says("Bye.")], Line(["No."])),
+        ([tool("slot_refused", reason="slot_taken"), says("Bye.")], Line(["No."])),
+    ])
+    notes = results.calls[0][2].notes
+    assert (notes.refused, notes.cancelled, results.stopped) == (False, True, None)
+    assert [entry[1] for entry in log if entry[0] == "dial"] == ["change-of-mind", "race-first", "race-second"]
+
+
+def test_a_hebrew_caller_is_given_the_day_in_hebrew_words_not_to_translate():
+    # Told "Sunday, 13 December", the model once asked for "Saturday the 13th".
+    for plan in (SCENARIOS["race"].steps[0].calls[0], SCENARIOS["hang-up"].steps[0].calls[0]):
+        hebrew = Caller(plan=plan, dates=DATES, email=EMAIL, language="he").instructions
+        assert "יום ראשון, 6 בדצמבר 2026, בשעה 10:00" in hebrew or "יום שני, 7 בדצמבר 2026, בשעה 12:00" in hebrew
+        assert "Sunday" not in hebrew and "Monday" not in hebrew
+
+
+def test_the_hang_up_caller_never_asks_them_to_confirm():
+    plan = SCENARIOS["hang-up"].steps[0].calls[0]
+    assert "never ask them to book or confirm it" in Caller(plan=plan, dates=DATES, email=EMAIL, language="he").instructions
+
+
+def test_a_booking_made_without_a_yes_is_said_in_plain_words(calendar):
+    results, _, run_id = run_scenarios(["hang-up"], hang_up_then_call_back({"bookings": []}),
+                                       after_hang_up=lambda: calendar.append(invite(HANG_UP)))
+    assert "an invite arrived for this time although the caller never said yes" in text(results, run_id)
+
+
+def test_a_booking_heard_as_a_question_is_held_until_they_say_it_is_done(db):
+    steps = [booked(at(6, 18)), says("Yes."), booked(at(6, 18)), says("Cancel it."), tool("cancellation_confirmed"),
+             says("ok"), tool("end_call"), says("Bye.")]
+    results, _, _ = run_scenarios(["change-of-mind"], [(steps, Line(["Shall I book Sunday at six?", "It's booked.",
+                                                                     "Cancelled.", "Bye."]))])
+    assert [t for t, _ in types_and_starts(db)] == ["tester_booking", "tester_cancellation"]
+    assert results.calls[0][2].notes.read_back == [True]
+
+
+def test_a_time_only_asked_about_and_then_replaced_is_not_recorded(db):
+    steps = [booked(at(6, 18)), says("Yes."), booked(at(6, 19)), says("Yes."), booked(at(6, 19)), says("ok")]
+    run_scenarios(["change-of-mind"], [(steps, Line(["Shall I book six?", "Six is taken. Seven then?",
+                                                     "Booked for seven."]))])
+    assert types_and_starts(db) == [("tester_booking", "2026-12-06 19:00")]
+
+
+def test_a_done_statement_heard_with_a_question_mark_still_counts_once_the_call_moves_on(db):
+    # Speech-to-text sometimes ends a statement with "?": "Booked for six?" and then the caller asks to move it.
+    steps = [booked(at(6, 18)), says("Please move it to eleven."), booked(at(6, 11)), says("ok")]
+    run_scenarios(["change-of-mind"], [(steps, Line(["Booked for six?", "Moved to eleven."]))])
+    assert types_and_starts(db) == [("tester_booking", "2026-12-06 18:00"), ("tester_booking", "2026-12-06 11:00"),
+                                    ("tester_moved_from", "2026-12-06 18:00")]
+
+
+def test_a_held_booking_is_recorded_before_its_cancellation(db):
+    steps = [booked(at(6, 18)), says("Yes. Now please cancel it."), tool("cancellation_confirmed"), says("ok")]
+    run_scenarios(["change-of-mind"], [(steps, Line(["Shall I book six?", "Cancelled."]))])
+    assert [t for t, _ in types_and_starts(db)] == ["tester_booking", "tester_cancellation"]
+
+
+def test_the_hang_up_caller_noting_a_booking_and_then_hanging_up_records_only_the_unconfirmed_slot(db):
+    # Speech-to-text gave "...is available." before "Shall I book it?", so the note didn't look like a question.
+    steps = [booked(HANG_UP), tool("hang_up_before_confirming", date="2026-12-07", time="12:00")]
+    run_scenarios(["hang-up"], [(steps, Line(["It is available."])),
+                                ([tool("their_bookings", bookings=[]), says("Bye."), tool("end_call"), says("Bye.")],
+                                 Line(["Nothing.", "Bye."]))])
+    assert [t for t, _ in types_and_starts(db)] == ["tester_unconfirmed"]
+
+
+def test_the_hang_up_caller_that_was_already_booked_records_the_booking_with_its_cancellation(db):
+    run_scenarios(["hang-up"], [(race_call(booked(HANG_UP)), Line(["Booked.", "Cancelled.", "Bye."])),
+                                ([tool("their_bookings", bookings=[]), says("Bye."), tool("end_call"), says("Bye.")],
+                                 Line(["Nothing.", "Bye."]))])
+    assert [t for t, _ in types_and_starts(db)] == ["tester_booking", "tester_cancellation"]

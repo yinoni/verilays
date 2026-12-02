@@ -265,7 +265,7 @@ It needs:
 
 Scenarios run one after another, since every call comes from your number and gives the same address; only the race's two callers are on the line together. A full run takes about 10 minutes and up to five calls, each cut off at four minutes. It stops after the first call if that shows the rest would fail too: the line doesn't connect, hears nothing in a minute, or can't book on the call. The report ends with the time spent on your line.
 
-Before dialing, the tester reads the calendar and asks only for times that have no invite yet, cancelled ones included. If the agent confirms a time that already had one, that booking isn't judged. Don't start two runs at once: they could ask for the same times.
+Before dialing, the tester reads the calendar and asks only for times that have no invite yet, cancelled ones included. If the agent confirms a time that already had one, that booking isn't judged. Don't start two runs at once: they could ask for the same times. Cancelled invites stay on the calendar, so every run blocks the times it used; after many runs in one week the tester may find no free time and say so.
 
 What the report can't settle:
 

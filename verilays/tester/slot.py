@@ -17,6 +17,10 @@ def first_free(day: datetime.date, hour: int, taken) -> datetime.datetime:
         day += datetime.timedelta(days=1)
 
 
+# The evening hours a loose date can name, and the word for each.
+EVENING = {18: "six", 17: "five", 19: "seven", 16: "four", 20: "eight"}
+
+
 def _next_two(weekday):
     def days(now, hour):
         """The first two of that weekday whose `hour` is still ahead: people mean either one by "next"."""
@@ -30,7 +34,8 @@ def _next_two(weekday):
 
 # A date as a caller says it → (the days ahead it can mean, the hour).
 PHRASES = {
-    **{f"next {name} evening around six": (_next_two(weekday), 18) for weekday, name in enumerate(WEEKDAYS)},
+    **{f"next {name} evening around {word}": (_next_two(weekday), hour)
+       for weekday, name in enumerate(WEEKDAYS) for hour, word in EVENING.items()},
     "the day after tomorrow in the morning around ten": (lambda now, hour: [2], 10),
 }
 

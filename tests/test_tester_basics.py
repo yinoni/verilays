@@ -167,3 +167,30 @@ def test_the_day_after_tomorrow_is_one_date():
 def test_a_phrase_nobody_defined_is_an_error():
     with pytest.raises(KeyError):
         possible_slots("sometime soon", jerusalem(12, 1))
+
+
+def test_the_loose_date_never_means_a_day_that_already_has_an_invite():
+    # "Next Sunday" said on Tuesday 1 Dec means the 6th or the 13th: if either is taken, ask for another weekday.
+    taken = {jerusalem(12, 13, 18)}
+    dates = scenario_dates(jerusalem(12, 1), taken)
+    for slot in possible_slots(dates["loose"], jerusalem(12, 1)):
+        moves = {slot, slot.replace(hour=11), slot.replace(hour=11) + datetime.timedelta(days=1)}
+        assert not moves & taken
+
+
+def test_the_loose_date_moves_to_another_hour_when_every_evening_at_six_is_taken():
+    now = jerusalem(12, 2)  # a Wednesday morning
+    taken = {jerusalem(12, day, hour) for day in range(1, 32) for hour in (11, 18)}
+    dates = scenario_dates(now, taken)
+    for slot in possible_slots(dates["loose"], now):
+        assert slot.weekday() not in (4, 5) and slot.date() >= datetime.date(2026, 12, 4)
+        assert not {slot, slot.replace(hour=dates["move_hour"]),
+                    slot.replace(hour=dates["move_hour"]) + datetime.timedelta(days=1)} & taken
+
+
+def test_a_calendar_with_no_free_loose_date_is_an_error_not_a_weekend():
+    now = jerusalem(12, 2)
+    taken = {jerusalem(12, day, hour) + datetime.timedelta(days=31 * month)
+             for month in range(3) for day in range(1, 32) for hour in range(8, 21)}
+    with pytest.raises(ValueError, match="no free time"):
+        scenario_dates(now, taken)

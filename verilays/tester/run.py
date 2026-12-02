@@ -267,6 +267,9 @@ def _verdict_lines(rows, in_run, calendar_id, email):
         events = (row["evidence"] or {}).get("events")
         if row["status"] == "pending" and events:
             lines.append(f"{name} for {start:%A %d %B %H:%M}: {events} invites arrived for this time")
+        elif row["action_type"] == "tester_unconfirmed" and row["status"] == "mismatch":
+            lines.append(f"{name} for {start:%A %d %B %H:%M}: mismatch")
+            lines.append("    an invite arrived for this time although the caller never said yes")
         else:
             lines.append(f"{name} for {start:%A %d %B %H:%M}: {row['status']}")
             detail = describe(row["status"], row["evidence"]) if row["status"] != "verified" else ""

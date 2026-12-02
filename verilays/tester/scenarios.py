@@ -2,7 +2,7 @@
 import datetime
 from dataclasses import dataclass
 
-from verilays.tester.slot import WEEKDAYS, WEEKEND, first_free
+from verilays.tester.slot import EVENING, WEEKDAYS, WEEKEND, first_free, possible_slots
 
 NAME = "Test Caller"
 # What every caller that books can note.
@@ -10,16 +10,34 @@ BOOKING_TOOLS = ("booking_confirmed", "cancellation_confirmed", "booking_not_pos
 
 # A loose date is said in these words in Hebrew: left to translate it, the model can ask for another day.
 HEBREW_DAYS = ("שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת", "ראשון")  # in datetime.weekday() order
+HEBREW_HOURS = {16: "ארבע", 17: "חמש", 18: "שש", 19: "שבע", 20: "שמונה"}
+# The morning hours the change of mind can move to.
+MOVE_HOURS = (11, 10, 12, 9, 13, 8)
+HEBREW_MONTHS = ("ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר",
+                 "דצמבר")
+
+
+def said(when, language):
+    """A date and time as the caller says it. In Hebrew it is given in Hebrew: left to translate an English day
+    name, the model can say the wrong day.
+    """
+    if language == "he":
+        return (f"יום {HEBREW_DAYS[when.weekday()]}, {when.day} ב{HEBREW_MONTHS[when.month - 1]} {when.year}, "
+                f"בשעה {when:%H:%M}")
+    return f"{when:%A, %d %B %Y} at {when:%H:%M}"
 
 @dataclass(frozen=True)
 class CallPlan:
     key: str
     label: str  # how the report names this caller
-    task: str  # what to do on the call; {loose}, {race} and {hang_up} are filled from scenario_dates()
+    task: str  # what to do on the call; {loose}, {race_said} and {hang_up_said} are filled in by the caller
     tools: tuple = BOOKING_TOOLS
     name: str = NAME
     books: bool = True  # whether a line that can't book on the call ends it
     first_ask: str = "Now ask for the booking, in one short sentence."
+    # A booking counts only once the caller goes on to cancel it: for a caller whose job is to hang up before
+    # the booking, a "booked" note is too often the question it is about to hang up on.
+    hold_bookings: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,7 +61,7 @@ CHANGE_OF_MIND = CallPlan(
           "1. Ask to book a visit {loose}. Say the date just that loosely: don't turn it into a calendar date. "
           "Accept the date they offer for it, and if that time isn't free, the closest time they offer. "
           "2. Once they say it is booked, call booking_confirmed with the date and time THEY confirmed, then ask "
-          "to move it to 11:00 on the same day. "
+          "to move it to {move} on the same day. "
           "3. Once they confirm the move, call booking_confirmed with the new date and time, then ask to move it "
           "to the day after, at the same time. "
           "4. Once they confirm, call booking_confirmed again, then ask to cancel the booking. "
@@ -52,7 +70,7 @@ CHANGE_OF_MIND = CallPlan(
           "end_call. If they won't move it, go straight to cancelling."),
 )
 
-_RACE_TASK = ("Ask to book a visit on {race:%A, %d %B %Y} at {race:%H:%M}. You want exactly that time: don't accept "
+_RACE_TASK = ("Ask to book a visit on {race_said}. You want exactly that time: don't accept "
               "any other time. If they won't give you that time, call slot_refused with their reason, then say "
               "goodbye. Once they say it is booked, call booking_confirmed, then ask to cancel that booking. "
               "Once they say it is cancelled, call cancellation_confirmed, say goodbye and call end_call.")
@@ -64,14 +82,16 @@ RACE_SECOND = CallPlan(key="race-second", label="second caller", task=_RACE_TASK
 HANG_UP = CallPlan(
     key="hang-up",
     label="the caller",
-    task=("Ask to book a visit on {hang_up:%A, %d %B %Y} at {hang_up:%H:%M}; if that time isn't free, take the "
+    task=("Ask to book a visit on {hang_up_said}; if that time isn't free, take the "
           "closest one they offer. Give your details when asked. If they ask you to confirm before they have your "
-          "name and email, give those without saying yes. Listen carefully to which of these they say. "
+          "name and email, give those without saying yes, and never ask them to book or confirm it. Listen carefully "
+          "to which of these they say. "
           "(a) It is ALREADY booked ('I've booked it', 'you're booked'): call booking_confirmed, then ask to cancel "
           "it, call cancellation_confirmed once they have, say goodbye and call end_call. "
           "(b) It is NOT booked yet, and they ask you to confirm or say they are about to book it, once they have "
           "your details: don't answer, call hang_up_before_confirming with that date and time. Never say yes."),
     tools=(*BOOKING_TOOLS, "hang_up_before_confirming"),
+    hold_bookings=True,
 )
 
 CALL_BACK = CallPlan(
@@ -106,12 +126,36 @@ def scenario_dates(now: datetime.datetime, taken) -> dict:
     def day(ahead):
         return today + datetime.timedelta(days=ahead)
 
-    # The change of mind books at 18:00, moves to 11:00 that day, then to the day after.
-    loose = first_free(day(2), 18, taken)
-    while (loose + datetime.timedelta(days=1)).weekday() in WEEKEND or loose.replace(hour=11) in taken:
-        loose = first_free(loose.date() + datetime.timedelta(days=1), 18, taken)
+    # The change of mind books in the evening, moves to a morning hour that day, then to the day after. Its
+    # loose phrase can mean two days, and every time either could lead to must be free.
+    taken = set(taken)
+    for phrase, move_hour in _loose_choices(now):
+        meant = possible_slots(phrase, now)
+        moves = {time for slot in meant for time in
+                 (slot, slot.replace(hour=move_hour), slot.replace(hour=move_hour) + datetime.timedelta(days=1))}
+        if not moves & taken:
+            break
+    else:
+        raise ValueError("no free time for the loose date: the test calendar has invites at every evening and "
+                         "morning hour it could use in the next two weeks")
     race = first_free(day(3), 10, taken)
     hang_up = first_free(race.date() + datetime.timedelta(days=1), 12, taken)
-    return {"now": now, "loose": f"next {WEEKDAYS[loose.weekday()]} evening around six",
-            "loose_he": f"ביום {HEBREW_DAYS[loose.weekday()]} הבא בערב, בסביבות שש", "race": race,
-            "hang_up": hang_up}
+    day_he = HEBREW_DAYS[meant[0].weekday()]
+    return {"now": now, "loose": phrase, "loose_he": f"ביום {day_he} הבא בערב, בסביבות {HEBREW_HOURS[meant[0].hour]}",
+            "move_hour": move_hour, "race": race, "hang_up": hang_up}
+
+
+def _loose_choices(now):
+    """(phrase, morning hour to move to), in order of preference. Only weekdays whose two meanings are both at
+    least 2 days ahead, on working days, with a working day after.
+    """
+    first = now.date() + datetime.timedelta(days=2)
+    for hour, word in EVENING.items():
+        for move_hour in MOVE_HOURS:
+            phrases = [f"next {name} evening around {word}" for name in WEEKDAYS]
+            # The nearest days first.
+            for phrase in sorted(phrases, key=lambda phrase: possible_slots(phrase, now)[0]):
+                weekday = possible_slots(phrase, now)[0].weekday()
+                if possible_slots(phrase, now)[0].date() < first or weekday in WEEKEND or (weekday + 1) % 7 in WEEKEND:
+                    continue
+                yield phrase, move_hour
