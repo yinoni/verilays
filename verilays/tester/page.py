@@ -59,10 +59,12 @@ TEXT = {
             "refused_other": "The second caller was refused for another reason.",
             "busy": "Your line took one caller at a time, so the two callers couldn't race.",
             "couldnt_book": "Your agent couldn't book on the call, so there was nothing to check.",
+            "nothing_confirmed": "The call ended without your agent confirming anything, so there was nothing to "
+                                 "check.",
             "not_connected": "The call didn't get through: {outcome}.",
             "dropped": "The call ended early ({outcome}); this is judged on what happened before.",
         },
-        "listen": "Listen", "transcript": "Transcript",
+        "listen": "Listen", "transcript": "Transcript", "call": "Call {n}:",
         "created": "Created and cancelled",
         "created_line": "{created} bookings confirmed, {removed} removed or cancelled. Nothing left on your calendar.",
         "left": "Still on your calendar: {times}",
@@ -113,10 +115,11 @@ TEXT = {
             "refused_other": "המתקשר השני נדחה מסיבה אחרת.",
             "busy": "הקו קיבל מתקשר אחד בכל פעם, אז שני המתקשרים לא יכלו להתחרות.",
             "couldnt_book": "הסוכן לא יכול היה לקבוע בשיחה, אז לא היה מה לבדוק.",
+            "nothing_confirmed": "השיחה הסתיימה בלי שהסוכן אישר דבר, אז לא היה מה לבדוק.",
             "not_connected": "השיחה לא עברה: {outcome}.",
             "dropped": "השיחה הסתיימה מוקדם ({outcome}); הבדיקה לפי מה שקרה לפני כן.",
         },
-        "listen": "האזנה", "transcript": "תמליל",
+        "listen": "האזנה", "transcript": "תמליל", "call": "שיחה {n}:",
         "created": "נקבע ובוטל",
         "created_line": "{created} תורים אושרו, {removed} הוסרו או בוטלו. לא נשאר דבר ביומן.",
         "left": "עדיין ביומן: {times}",
@@ -149,7 +152,7 @@ border-top:1px solid var(--line)}
 .row.bad{background:var(--badbg)}.row.bad .said,.row.bad .arrived{font-weight:600}.row.bad .arrived{color:var(--bad)}
 .mark.ok{color:var(--ok)}.mark.bad{color:var(--bad)}.mark.unknown{color:var(--muted)}
 .heard{grid-column:2/4;color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.heard audio{height:32px;max-width:100%}
+.heard a{white-space:nowrap}
 .why{background:var(--soft);border-radius:8px;padding:10px;font-size:13px}
 .files{font-size:13px;color:var(--muted)}
 .box{background:var(--soft);border-radius:12px;padding:14px;font-size:14px;display:flex;flex-direction:column;gap:6px}
@@ -264,22 +267,26 @@ def render(tests, calls, dates, language, files) -> str:
             add('<div class="table">')
             add(f'<div class="row th"><span></span><span>{escape(text["said_head"])}</span>'
                 f'<span>{escape(text["arrived_head"])}</span></div>')
+            quoted = None  # the words last quoted: two lines from one sentence quote it once
             for line in test.lines:
                 who = text["callers"].get(line.who, "")
                 add(f'<div class="row {line.mark}"><b class="mark {line.mark}">{MARKS[line.mark]}</b>'
                     f'<span class="said">{escape(who + _said(text, line.said, language))}</span>'
                     f'<span class="arrived">{escape(_arrived(text, line.arrived, language))}</span>')
-                if line.heard:
+                if line.heard and (line.call, line.heard) != quoted:
+                    quoted = (line.call, line.heard)
                     add(f'<div class="heard"><span>“{escape(line.heard)}”</span>')
                     if line.at is not None:
-                        add(f'<audio controls preload="none" src="{escape(files[line.call])}.wav#t={int(line.at)}">'
-                            f'</audio>')
+                        second = int(line.at)
+                        add(f' <a href="{escape(files[line.call])}.wav#t={second}">▶ {second // 60}:{second % 60:02d}</a>')
                     add('</div>')
                 add('</div>')
             add('</div>')
         for key in test.why:
             add(f'<div class="why">{escape(_why(text, key, language))}</div>')
-        links = [f'<a href="{escape(files[index])}.wav">{escape(text["listen"])}</a> · '
+        named = len(test.calls) > 1
+        links = [(escape(text["call"].format(n=index + 1)) + " " if named else "")
+                 + f'<a href="{escape(files[index])}.wav">{escape(text["listen"])}</a> · '
                  f'<a href="{escape(files[index])}.txt">{escape(text["transcript"])}</a>' for index in test.calls]
         add(f'<div class="files">{" | ".join(links)}</div>')
         add('</section>')

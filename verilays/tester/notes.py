@@ -28,6 +28,7 @@ class Notes:
     seconds: float = 0.0  # how long their line was on the call
     promised: str | None = None  # how they said a confirmation would come: email, sms, calendar invite, other
     email_given: bool = False  # the caller said its email on the call
+    service_error: str | None = None  # a speech service gave up, so the call can't go on
     said_at: dict = field(default_factory=dict)  # (action type, start) → (seconds into the call, their last words)
 
 

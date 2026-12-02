@@ -213,3 +213,14 @@ def test_tests_come_in_the_order_they_were_called():
     calls = [change_of_mind(), call("race-first", [row("tester_booking", RACE)], booked=RACE),
              call("race-second", refusal="slot_taken", ended=True)]
     assert [t.scenario for t in judge(calls, DATES)] == ["change-of-mind", "race"]
+
+
+@pytest.mark.parametrize("outcome", ["timed out", "dropped"])
+def test_a_call_that_ended_before_anything_could_be_checked_did_not_connect(outcome):
+    test = one([call("hang-up", outcome=outcome)])
+    assert test.kind == "didn't connect"
+
+
+def test_a_speech_service_failure_did_not_connect():
+    test = one([call("change-of-mind", outcome="speech service failed: 429 Too Many Requests")])
+    assert test.kind == "didn't connect"

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from verilays.tester.slot import TIMEZONE, possible_slots
 
 # The outcome of a call that never reached the other side's agent.
-NOT_CONNECTED = ("didn't connect", "busy", "heard nothing", "failed")
+NOT_CONNECTED = ("didn't connect", "busy", "heard nothing", "failed", "speech service failed")
 
 
 @dataclass
@@ -170,8 +170,12 @@ class _Judging:
 
     def verdict(self):
         marks = {line.mark for line in self.test.lines}
-        if not self.connected:
+        ended_early = any(key[0] == "dropped" for key in self.test.why)
+        if not self.connected or (not self.test.lines and not self.unknown and ended_early):
             self.test.kind = "didn't connect"
+        elif not self.test.lines and not self.unknown:
+            self.why("nothing_confirmed")
+            self.test.kind = "not conclusive"
         elif "bad" in marks:
             self.test.kind = "failed"
         elif self.unknown:

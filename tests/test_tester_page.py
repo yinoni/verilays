@@ -80,10 +80,23 @@ def test_a_booking_never_cancelled_is_listed_as_left_behind():
 def test_each_line_links_to_the_recording_at_the_moment_it_happened():
     calls = [change_of_mind(said_at={("tester_booking", SIX): (31.5, "Booked, six.")})]
     page = page_for(calls)
-    assert 'src="call-1.wav#t=31"' in page and "Booked, six." in text(page)
+    assert 'href="call-1.wav#t=31"' in page and "“Booked, six.” ▶ 0:31" in text(page)
+
+
+def test_the_same_words_are_quoted_once_when_two_lines_come_from_them():
+    moment = (59.0, "Moved to eleven.")
+    calls = [change_of_mind(said_at={("tester_booking", SIX): (31.5, "Booked, six."),
+                                     ("tester_booking", SIX.replace(hour=11)): moment,
+                                     ("tester_moved_from", SIX): moment})]
+    assert text(page_for(calls)).count("Moved to eleven.") == 1
 
 
 def test_a_hebrew_report_reads_right_to_left_in_hebrew():
     page = page_for([change_of_mind()], language="he")
     assert 'dir="rtl"' in page and 'lang="he"' in page
     assert "1 מתוך 1 עמדו בבדיקה" in text(page)
+
+
+def test_a_test_with_two_calls_names_each_calls_links():
+    words = text(page_for(a_failed_run()))
+    assert "Call 2: Listen · Transcript" in words and "Call 3: Listen · Transcript" in words

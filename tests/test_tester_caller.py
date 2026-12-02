@@ -269,3 +269,15 @@ def test_a_call_where_nothing_is_heard_is_cut_short(monkeypatch):
                          ids=["heard during the call", "heard during the opening"])
 def test_a_call_where_they_were_heard_goes_on_past_the_first_minute(session, monkeypatch):
     assert converse(session, ends_after=1.5, monkeypatch=monkeypatch) == "ended"
+
+
+def test_a_speech_service_that_gives_up_ends_the_call_and_says_so(monkeypatch):
+    monkeypatch.setattr(phone, "FIRST_WORDS_SECONDS", 30)
+
+    async def go():
+        line = phone.PhoneLine(None, "+97230000000", SilentRoom(), None)
+        caller = type("C", (), {"notes": Notes()})()
+        asyncio.get_running_loop().call_later(0.2, setattr, caller.notes, "service_error", "429 Too Many Requests")
+        return await asyncio.wait_for(line.converse(HeardSession(already=True), caller), 3)
+
+    assert asyncio.run(go()) == "speech service failed: 429 Too Many Requests"

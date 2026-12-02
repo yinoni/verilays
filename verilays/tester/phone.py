@@ -62,6 +62,8 @@ class PhoneLine:
 
         session.on("user_input_transcribed", on_heard)
         while not self.left.is_set():
+            if getattr(caller.notes, "service_error", None):
+                return f"speech service failed: {caller.notes.service_error}"
             if not heard and loop.time() > answered_at + FIRST_WORDS_SECONDS:
                 return f"heard nothing from the other side in the first {FIRST_WORDS_SECONDS:g} seconds"
             if caller.notes.hung_up:

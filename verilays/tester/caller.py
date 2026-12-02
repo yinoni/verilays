@@ -92,8 +92,15 @@ class Caller(Agent):
             for call in event.function_calls:
                 self.transcript.append((clock(), "note", f"{call.name} {call.arguments}"))
 
+        def failed(event):
+            # A speech service that gave up after its retries: nothing more will be heard or said on this call.
+            error = getattr(event, "error", None)
+            if error is not None and not getattr(error, "recoverable", True):
+                self.notes.service_error = str(getattr(error, "error", None) or error)[:160]
+
         session.on("conversation_item_added", said)
         session.on("function_tools_executed", noted)
+        session.on("error", failed)
 
     async def greet(self, session):
         await session.say(OPENING[self.language], allow_interruptions=False)

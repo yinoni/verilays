@@ -267,6 +267,8 @@ Scenarios run one after another, since every call comes from your number and giv
 
 Before dialing, the tester reads the calendar and asks only for times that have no invite yet, cancelled ones included. If the agent confirms a time that already had one, that booking isn't judged. Don't start two runs at once: they could ask for the same times. Cancelled invites stay on the calendar, so every run blocks the times it used; after many runs in one week the tester may find no free time and say so.
 
+Each run writes a folder (`verilays-tester-runs/<time>/`, or `--out <folder>`): `report.html`, a one-page report with a verdict per test (held up, failed, gap, not conclusive, didn't connect) and, for every claim, what the agent said next to what the calendar shows; plus each call's recording (`.wav`, our caller on the left, the other side on the right) and transcript (`.txt`). The recordings are made on your machine and sent nowhere.
+
 What the report can't settle:
 
 - If the agent never takes the email and sends no invite, a booking comes out `missing`.
