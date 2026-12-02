@@ -11,6 +11,7 @@ import click
 import verilays
 from verilays.report import report as build_report
 from verilays.tester.run import CalendarDown, StoreDown
+from verilays.tester.scenarios import SCENARIOS
 from verilays.tester.settings import SettingsError, load
 from verilays.worker import retry_check_errors, run_every, run_once
 
@@ -62,8 +63,10 @@ def tester():
 @tester.command()
 @click.option("--number", required=True, help="The line to call, in international form, e.g. +97230000000.")
 @click.option("--language", type=click.Choice(["he", "en"]), default="he", show_default=True)
-def run(number, language):
-    """Book one visit on a call, cancel it, and check both against the test calendar."""
+@click.option("--scenario", "scenarios", multiple=True, type=click.Choice(SCENARIOS),
+              help="Which scenario to play (repeat for several). Default: all of them.")
+def run(number, language, scenarios):
+    """Play booking scenarios on calls to a line, and check them against the test calendar."""
     if not re.fullmatch(r"\+\d{8,15}", number):
         raise click.BadParameter("use the international form with no spaces, e.g. +97230000000", param_hint="--number")
     try:
@@ -77,7 +80,7 @@ def run(number, language):
     logging.basicConfig(format="%(levelname)s %(message)s")
     logging.getLogger("verilays").setLevel(logging.INFO)
     try:
-        click.echo(run_tester(settings, number, language))
+        click.echo(run_tester(settings, number, language, list(scenarios)))
     except (StoreDown, CalendarDown) as e:
         raise click.ClickException(str(e))
 

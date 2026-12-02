@@ -10,6 +10,8 @@ CALLEE = "callee"
 MAX_CALL_SECONDS = 240
 # Nothing heard from them this long after they answered means the call won't work: stop paying for it.
 FIRST_WORDS_SECONDS = 60
+# SIP statuses for a line that is already on a call.
+BUSY = (486, 600)
 # Time for the caller's goodbye to be heard before hanging up.
 GOODBYE_SECONDS = 4
 
@@ -39,7 +41,8 @@ class PhoneLine:
             await self.lkapi.sip.create_sip_participant(request)
             self.answered_at = asyncio.get_running_loop().time()
         except api.SipCallError as e:
-            return f"didn't connect: {e.sip_status_code} {e.sip_status}"
+            how = "busy" if e.sip_status_code in BUSY else "didn't connect"
+            return f"{how}: {e.sip_status_code} {e.sip_status}"
         except api.TwirpError as e:
             return f"didn't connect: {e.message}"
 
@@ -61,6 +64,8 @@ class PhoneLine:
         while not self.left.is_set():
             if not heard and loop.time() > answered_at + FIRST_WORDS_SECONDS:
                 return f"heard nothing from the other side in the first {FIRST_WORDS_SECONDS:g} seconds"
+            if caller.notes.hung_up:
+                return "ended"
             if caller.notes.ended:
                 await asyncio.sleep(GOODBYE_SECONDS)
                 return "ended"

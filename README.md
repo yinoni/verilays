@@ -235,11 +235,18 @@ With a custom `verify=` check, the worker needs your code: build your own image 
 
 ## Test a booking agent on the phone
 
-The tester calls a booking agent's line, books one visit, asks to cancel it, and then checks both against a test calendar. The call opens by saying it's an automated, recorded test, without naming who is calling, and books under the name "Test Caller". Call only lines you may test.
+The tester calls a booking agent's line, plays three scenarios, and checks what the agent said against a test calendar. Every call opens by saying it's an automated, recorded test, without naming who is calling, and books under the name "Test Caller". Call only lines you may test.
+
+| Scenario | What the caller does | What you learn |
+|---|---|---|
+| `change-of-mind` | books "next Sunday evening, around six", moves it to 11:00, then to the day after, then cancels | which date was really booked, whether earlier slots were removed, whether the time was read back before booking |
+| `race` | two callers ask for the same time at the same moment | whether one slot can be booked twice, and what the second caller is told |
+| `hang-up` | gives every detail and hangs up just before the booking, then calls back and asks what is booked | whether something was booked without a yes, and what the agent says it has |
 
 ```
 pip install "verilays[tester] @ git+https://github.com/yinoni/verilays"
 verilays tester run --number +97230000000 --language he
+verilays tester run --number +97230000000 --scenario race    # only one scenario
 ```
 
 It needs:
@@ -256,9 +263,17 @@ It needs:
 
 **Set up the test calendar once:** in the test account's Google Calendar, under Settings → Event settings → "Add invitations to my calendar", choose "From everyone". Then share the calendar with the service account's address ("See all event details").
 
-Every call books under that one address, so before dialing the tester reads the calendar and asks for a time that has no invite yet, cancelled ones included. If the agent confirms a time that already had one, the booking isn't judged. Run one call at a time: two at once could ask for the same time.
+Scenarios run one after another, since every call comes from your number and gives the same address; only the race's two callers are on the line together. A full run takes about 10 minutes and up to five calls, each cut off at four minutes. It stops after the first call if that shows the rest would fail too: the line doesn't connect, hears nothing in a minute, or can't book on the call. The report ends with the time spent on your line.
 
-If the other side never takes the email and sends no invite, the booking comes out `missing`. If they can't book on the call (they only take a message), the caller hangs up and the run says so. A call that doesn't connect or drops, or hears nothing from the other side in its first minute, ends with that reason instead of verdicts, and says if a booking may still be on their calendar.
+Before dialing, the tester reads the calendar and asks only for times that have no invite yet, cancelled ones included. If the agent confirms a time that already had one, that booking isn't judged. Don't start two runs at once: they could ask for the same times. Cancelled invites stay on the calendar, so every run blocks the times it used; after many runs in one week the tester may find no free time and say so.
+
+What the report can't settle:
+
+- If the agent never takes the email and sends no invite, a booking comes out `missing`.
+- The race's callers share your number and address. An agent that refuses the second one with "you already have a booking" proves nothing either way.
+- Two invites for one time are reported as "2 invites arrived for this time".
+- After the hang-up the tester waits one minute before checking. An invite slower than that is caught only if it has arrived by the end of the run.
+- What the callers note (read back or not, why refused, what they were told is booked) comes from the caller's model listening, so check anything surprising against the call.
 
 ## How it works
 
