@@ -85,7 +85,8 @@ def test_the_command_says_why_it_did_not_call(db, monkeypatch):
 
 def test_the_command_takes_a_scenario_and_refuses_an_unknown_one(monkeypatch):
     chosen = []
-    monkeypatch.setattr(run_command, "run_tester", lambda settings, number, language, names: chosen.append(names) or "")
+    monkeypatch.setattr(run_command, "run_tester",
+                        lambda settings, number, language, names, out_dir: chosen.append(names) or "")
     for name in REQUIRED:
         monkeypatch.setenv(name, "value")
     monkeypatch.setenv("VERILAYS_TESTER_EMAIL", "tests@example.com")
@@ -95,3 +96,13 @@ def test_the_command_takes_a_scenario_and_refuses_an_unknown_one(monkeypatch):
     assert CliRunner().invoke(main, command).exit_code == 0
     assert CliRunner().invoke(main, [*command, "--scenario", "nope"]).exit_code == 2
     assert chosen == [["race"], []]
+
+
+def test_each_call_is_recorded_into_the_runs_folder(db, monkeypatch, tmp_path):
+    monkeypatch.setattr(run_command, "booked_times", lambda calendar, email, since: set())
+    callers = dialled(monkeypatch, outcome="completed")
+
+    run_command.run_tester(SETTINGS, "+97230000000", "en", ["race"], out_dir=tmp_path)
+
+    assert [c.recording for c in callers] == [tmp_path / "call-1-race-first.wav", tmp_path / "call-2-race-second.wav"]
+    assert (tmp_path / "report.html").exists()

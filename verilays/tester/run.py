@@ -4,6 +4,7 @@ import contextlib
 import datetime
 import logging
 import secrets
+import pathlib
 import time
 from dataclasses import dataclass, field
 
@@ -13,7 +14,9 @@ from psycopg.rows import dict_row
 
 from verilays.platforms import describe
 from verilays.systems import google_calendar
+from verilays.tester.page import render
 from verilays.tester.slot import TIMEZONE, possible_slots
+from verilays.tester.verdicts import Call, judge
 from verilays.worker import run_once
 
 log = logging.getLogger("verilays")
@@ -182,10 +185,13 @@ async def _safely(dial, caller):
         return f"failed: {e!r}"
 
 
-def report(dsn, run_id, results, dates, email, calendar_id, sleep=time.sleep) -> str:
-    """What the run found, as text: each scenario's calls, then each action's verdict."""
+def report(dsn, run_id, results, dates, email, calendar_id, sleep=time.sleep, out_dir=None, language="en") -> str:
+    """What the run found, as text: each scenario's calls, then each action's verdict. With out_dir, the one-page
+    report and each call's transcript are written there too.
+    """
     rows = wait_for_verdicts(dsn, run_id, sleep=sleep) if _run_rows(dsn, run_id) else []
     in_run = {row["action_id"] for row in rows}
+    calls = []
     lines, left_behind, title = [], [], None
     # What any call cancelled, so a ghost booking that the call back removed isn't warned about.
     cancelled = {start for _, _, caller, _ in results.calls for action_type, start in caller.notes.recorded
@@ -197,6 +203,7 @@ def report(dsn, run_id, results, dates, email, calendar_id, sleep=time.sleep) ->
         notes = caller.notes
         lines += [f"  {text}" for text in _call_lines(plan, notes, outcome, dates)]
         own = _take_rows(rows, notes)
+        calls.append(Call(scenario.name, plan, notes, outcome, own))
         lines += [f"  {text}" for text in _verdict_lines(own, in_run, calendar_id, email)]
         if len(own) < len(notes.recorded):
             lines.append("  some of what they confirmed couldn't be recorded (see the warnings above)")
@@ -212,7 +219,41 @@ def report(dsn, run_id, results, dates, email, calendar_id, sleep=time.sleep) ->
     if results.stopped:
         lines += ["", f"Stopped after the first call, since the rest would show the same: {results.stopped}."]
     seconds = round(sum(caller.notes.seconds for _, _, caller, _ in results.calls))
+    if out_dir is not None:
+        lines += ["", f"Report: {_write(out_dir, results, calls, dates, language, calendar_id, email)}"]
     return "\n".join([*lines, "", *left_behind, f"Time on their line: {seconds // 60} min {seconds % 60} s"]).strip()
+
+
+def call_files(results):
+    """The name each call's recording and transcript are saved under, in dialling order."""
+    return [f"call-{index + 1}-{plan.key}" for index, (_, plan, _, _) in enumerate(results.calls)]
+
+
+def _write(out_dir, results, calls, dates, language, calendar_id, email):
+    out_dir = pathlib.Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = call_files(results)
+    for name, (_, _, caller, _) in zip(files, results.calls):
+        (out_dir / f"{name}.txt").write_text("".join(
+            f"{int(seconds) // 60:02d}:{int(seconds) % 60:02d}  {who}: {text}\n"
+            for seconds, who, text in caller.transcript), encoding="utf-8")
+    page = render(judge(calls, dates, _late(calls, calendar_id, email)), calls, dates, language, files)
+    path = out_dir / "report.html"
+    path.write_text(page, encoding="utf-8")
+    return path
+
+
+def _late(calls, calendar_id, email):
+    """Times a hang-up's invite reached the calendar after its check had passed."""
+    starts = {datetime.datetime.fromisoformat(row["params"]["start"]) for call in calls for row in call.rows
+              if row["action_type"] == "tester_unconfirmed" and row["status"] == "verified"}
+    if not starts:
+        return set()
+    try:
+        return starts & booked_times(calendar_id, email, since=min(starts))
+    except CalendarDown:
+        log.warning("couldn't read the calendar again for invites that arrived late", exc_info=True)
+        return set()
 
 
 def _call_lines(plan, notes, outcome, dates):

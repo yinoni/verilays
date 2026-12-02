@@ -65,7 +65,9 @@ def tester():
 @click.option("--language", type=click.Choice(["he", "en"]), default="he", show_default=True)
 @click.option("--scenario", "scenarios", multiple=True, type=click.Choice(SCENARIOS),
               help="Which scenario to play (repeat for several). Default: all of them.")
-def run(number, language, scenarios):
+@click.option("--out", "out_dir", type=click.Path(file_okay=False),
+              help="Folder for the report, recordings and transcripts. Default: verilays-tester-runs/<time>.")
+def run(number, language, scenarios, out_dir):
     """Play booking scenarios on calls to a line, and check them against the test calendar."""
     if not re.fullmatch(r"\+\d{8,15}", number):
         raise click.BadParameter("use the international form with no spaces, e.g. +97230000000", param_hint="--number")
@@ -80,7 +82,7 @@ def run(number, language, scenarios):
     logging.basicConfig(format="%(levelname)s %(message)s")
     logging.getLogger("verilays").setLevel(logging.INFO)
     try:
-        click.echo(run_tester(settings, number, language, list(scenarios)))
+        click.echo(run_tester(settings, number, language, list(scenarios), out_dir))
     except (StoreDown, CalendarDown) as e:
         raise click.ClickException(str(e))
 
