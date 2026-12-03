@@ -1,3 +1,4 @@
 id,start_time,email,status,updated_at
 1,2026-11-03T10:00:00Z,dana@example.com,cancelled,2026-11-04T08:00:00Z
 2,2026-11-03T12:00:00Z,omer@example.com,cancelled,2026-11-01T08:00:00Z
+3,2026-11-03T14:00:00Z,lior@example.com,cancelled,

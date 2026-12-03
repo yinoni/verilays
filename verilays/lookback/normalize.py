@@ -10,7 +10,8 @@ _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 _TIME = re.compile(r"\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?")
 
-WALL_CLOCK_NOTE = "compared as wall clock time: one side has no timezone"
+WALL_CLOCK_ONE_SIDE = "compared as wall clock time: one side has no timezone"
+WALL_CLOCK_BOTH_NAIVE = "compared as wall clock time"
 
 
 def parse_time(value):
@@ -59,10 +60,12 @@ def normalize(value):
 
 
 def _comparable(a, b):
-    """a and b as instants when both carry a timezone, else both as wall clock time (wall_clock True)."""
-    if (a.tzinfo is None) == (b.tzinfo is None):
-        return a, b, False
-    return a.replace(tzinfo=None), b.replace(tzinfo=None), True
+    """(a, b, note): instants when both carry a timezone; otherwise wall-clock forms plus a note."""
+    if a.tzinfo is not None and b.tzinfo is not None:
+        return a, b, None
+    if a.tzinfo is None and b.tzinfo is None:
+        return a, b, WALL_CLOCK_BOTH_NAIVE
+    return a.replace(tzinfo=None), b.replace(tzinfo=None), WALL_CLOCK_ONE_SIDE
 
 
 def is_after(a, b):
@@ -78,6 +81,6 @@ def same(expected, got):
     """(equal, note): note says how the values were compared when it isn't obvious, else None."""
     expected, got = normalize(expected), normalize(got)
     if isinstance(expected, datetime) and isinstance(got, datetime):
-        expected, got, wall_clock = _comparable(expected, got)
-        return expected == got, WALL_CLOCK_NOTE if wall_clock else None
+        expected, got, note = _comparable(expected, got)
+        return expected == got, note
     return expected == got, None

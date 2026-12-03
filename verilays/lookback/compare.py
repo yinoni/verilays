@@ -78,19 +78,22 @@ def _compare(action, setup, record, key, index):
             diff.append(FieldDiff(column, expected, got))
 
     last_changed = record.get(setup.last_changed) if setup.last_changed else None
-    # None when the records don't say when they changed.
+    # None when the records don't say when they changed, or the value isn't a date-time.
     changed_after_call = is_after(last_changed, action.time) if last_changed else None
     changed_note = f"(last changed {last_changed})" if last_changed else ""
     cancelled = (setup.status_column is not None
                  and same(record.get(setup.status_column), setup.cancelled_value)[0]
                  and not same(setup.expected.get(setup.status_column), setup.cancelled_value)[0])
 
-    # Someone else changed the record after the agent's write: not the agent's fault, never a mismatch.
-    # A cancelled record without a last_changed column was cancelled after the call that wrote it.
-    if cancelled and changed_after_call is not False:
+    # Cancelled later only when we know the cancel happened after the call. Without that proof,
+    # the cancelled status is a mismatch (shown even if status wasn't in fields_to_compare).
+    if cancelled and changed_after_call is True:
         return Verdict(action, "ambiguous", "cancelled later", key=key, notes=[changed_note, *notes],
                        record_index=index)
-    if diff and changed_after_call:
+    if cancelled and not any(d.column == setup.status_column for d in diff):
+        expected_status = setup.expected.get(setup.status_column)
+        diff.append(FieldDiff(setup.status_column, expected_status, record.get(setup.status_column)))
+    if diff and changed_after_call is True:
         return Verdict(action, "ambiguous", "changed later", diff=diff, key=key, notes=[changed_note, *notes],
                        record_index=index)
     if diff:
@@ -109,12 +112,12 @@ def time_order(action):
 
 
 def _mark_duplicates(verdicts):
-    """A later call of the same tool that resolves to a record an earlier call resolved to is its duplicate."""
+    """A later call that resolves to a record an earlier call already resolved to is its duplicate."""
     first = {}
     for verdict in sorted(verdicts, key=lambda v: time_order(v.action)):
         if verdict.record_index is None:
             continue
-        slot = (verdict.action.tool, verdict.record_index)
+        slot = verdict.record_index
         if slot in first:
             verdict.duplicate_of = first[slot].action.call_id
         else:

@@ -34,6 +34,9 @@ def test_verified_counts_per_agent_and_shows_verified_examples():
 
     assert counts(report, "receptionist") == [3, 0, 0, 0, 0]
     assert counts(report, "sales") == [1, 0, 0, 0, 0]
+    verified_block = report.split("Verified examples")[-1].split("Couldn't check")[0]
+    example_lines = [line for line in verified_block.splitlines() if line.startswith("call-")]
+    assert 2 <= len(example_lines) <= 3
     assert "call-1  id=1  start_time=2026-11-03T10:00:00Z  email=dana@example.com" in report
 
 
@@ -87,7 +90,10 @@ def test_cancelled_after_the_call_is_ambiguous_and_not_counted_against_the_agent
 
     assert "call-1  cancelled later  (last changed 2026-11-04T08:00:00Z)" in report
     assert "call-2  mismatch  status: expected confirmed, got cancelled" in report
-    assert counts(report, "receptionist") == [0, 1, 0, 1, 0]
+    # call-3 is cancelled with no usable last_changed: mismatch, not ambiguous.
+    assert "call-3  mismatch  status: expected confirmed, got cancelled" in report
+    assert "call-3  cancelled later" not in report
+    assert counts(report, "receptionist") == [0, 2, 0, 1, 0]
 
 
 def test_no_id_in_the_answer_is_unchecked_not_verified():
@@ -113,12 +119,13 @@ def test_more_than_one_record_for_an_id_is_unchecked():
     assert counts(report, "receptionist") == [0, 0, 0, 0, 1]
 
 
-def test_two_calls_of_a_tool_that_resolve_to_the_same_record_are_a_duplicate():
+def test_two_calls_that_resolve_to_the_same_record_are_a_duplicate():
     report = backfill("duplicate")
 
     assert "call-2  duplicate  same record as call-1 (id=7)" in report
-    assert "call-3  duplicate" not in report  # another tool on the same record: an update, not a duplicate
-    assert "1 of 3 checked calls need attention (33%)" in report
+    # Another tool on the same record is still a duplicate — any two actions, not same-tool only.
+    assert "call-3  duplicate  same record as call-1 (id=7)" in report
+    assert "2 of 3 checked calls need attention (67%)" in report
 
 
 def test_without_an_id_the_record_is_found_by_the_compared_fields_together():
