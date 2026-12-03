@@ -95,7 +95,7 @@ def backfill(actions_path, records_path, setup_path, source, recheck, rate):
     from verilays import lookback
     from verilays.lookback.compare import check_action, mark_duplicates
     from verilays.lookback.live import RateLimiter, check_live
-    from verilays.lookback.persist import persist_verdicts, should_check
+    from verilays.lookback.persist import persist_verdicts, should_check, verdict_from_row
     from verilays.lookback.types import Verdict
     from verilays.store import find_lookback_action
 
@@ -140,8 +140,12 @@ def backfill(actions_path, records_path, setup_path, source, recheck, rate):
     verdicts = []
     for action in actions:
         setup = setups.get(action.tool)
-        if dsn and not should_check(find_lookback_action(dsn, source, action.call_id), recheck):
-            continue
+        # Final rows stay as stored: count as skipped, keep them in the report, don't re-check.
+        if dsn:
+            existing = find_lookback_action(dsn, source, action.call_id)
+            if not should_check(existing, recheck):
+                verdicts.append(verdict_from_row(action, existing))
+                continue
         if setup is None:
             verdicts.append(Verdict(action, "unchecked", f"the setup has no check for {action.tool}"))
             continue

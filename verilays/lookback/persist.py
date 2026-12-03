@@ -5,6 +5,7 @@ from verilays.checks import CHECKER_VERSION
 from verilays.store import find_lookback_action, upsert_lookback_action
 
 from .normalize import parse_time
+from .types import FieldDiff, Verdict
 
 
 def _action_created_at(action):
@@ -56,6 +57,29 @@ def should_check(existing, recheck):
     if existing is None or recheck:
         return True
     return existing["status"] == "unchecked"
+
+
+def verdict_from_row(action, row):
+    """Rebuild a report Verdict from a stored look-back row (no re-check, no rewrite)."""
+    evidence = row.get("evidence") or {}
+    if not isinstance(evidence, dict):
+        evidence = {}
+    diff = [
+        FieldDiff(column=column, expected=pair.get("expected"), got=pair.get("got"))
+        for column, pair in (evidence.get("diff") or {}).items()
+        if isinstance(pair, dict)
+    ]
+    return Verdict(
+        action,
+        status=row["status"],
+        reason=evidence.get("reason") or "",
+        diff=diff,
+        key=evidence.get("key") or {},
+        found_by_fields=bool(evidence.get("found_by_fields")),
+        matched=evidence.get("matched") or {},
+        notes=list(evidence.get("notes") or []),
+        duplicate_of=evidence.get("duplicate_of_call"),
+    )
 
 
 def persist_verdicts(dsn, source, verdicts, setups, checked_at, recheck=False):
