@@ -1,7 +1,7 @@
-"""The generic actions and records CSVs.
+"""The generic actions and records CSVs (and tables with the same columns).
 
-Actions: one call per row, with the columns call_id, time, agent and tool, and result (the tool's answer as
-a JSON object, empty when there was none). Every other column is one of the tool's arguments.
+Actions: one call per row. Reserved columns (guessed by name when unnamed): call_id, time, agent,
+tool, result (the tool's answer as a JSON object). Every other column is one of the tool's arguments.
 Records: one record per row, a column per field.
 """
 import csv
@@ -12,23 +12,59 @@ from .types import Action
 
 ACTION_COLUMNS = ("call_id", "time", "agent", "tool", "result")
 
+# Header aliases → canonical name when the setup doesn't override.
+_ALIASES = {
+    "call_id": {"call_id", "callid", "tool_call_id", "toolcallid", "span_id", "observation_id", "id"},
+    "time": {"time", "timestamp", "start_time", "starttime", "created_at", "createdat", "start"},
+    "agent": {"agent", "agent_id", "agentid", "assistant", "assistant_id", "assistantid", "trace_id"},
+    "tool": {"tool", "tool_name", "toolname", "name", "action", "action_type"},
+    "result": {"result", "output", "answer", "return"},
+}
+
 
 class FileError(ValueError):
     """A file can't be read as the format it should be; the message says what's wrong."""
+
+
+def _norm(name):
+    return "".join(ch for ch in name.lower() if ch.isalnum() or ch == "_").replace("__", "_")
+
+
+def _guess_column(fieldnames, canonical, override):
+    if override:
+        if override not in fieldnames:
+            raise FileError(f"the actions CSV has no {override!r} column")
+        return override
+    aliases = _ALIASES[canonical]
+    for name in fieldnames:
+        if _norm(name) in aliases or name.lower() in aliases:
+            return name
+    return None
 
 
 def _rows(text):
     return list(csv.DictReader(io.StringIO(text)))
 
 
-def read_actions(text):
+def read_actions(text, tool_column=None, call_id_column=None, time_column=None, agent_column=None):
     reader = csv.DictReader(io.StringIO(text))
-    missing = [column for column in ACTION_COLUMNS if column not in (reader.fieldnames or [])]
+    fieldnames = list(reader.fieldnames or [])
+    if not fieldnames:
+        raise FileError("the actions CSV has no header row")
+    mapping = {
+        "call_id": _guess_column(fieldnames, "call_id", call_id_column),
+        "time": _guess_column(fieldnames, "time", time_column),
+        "agent": _guess_column(fieldnames, "agent", agent_column),
+        "tool": _guess_column(fieldnames, "tool", tool_column),
+        "result": _guess_column(fieldnames, "result", None),
+    }
+    missing = [name for name in ("call_id", "time", "agent", "tool") if mapping[name] is None]
     if missing:
         raise FileError(f"the actions CSV has no {', '.join(missing)} column")
+    reserved = {column for column in mapping.values() if column}
     actions = []
     for row in reader:
-        raw_result = (row.get("result") or "").strip()
+        raw_result = (row.get(mapping["result"]) or "").strip() if mapping["result"] else ""
         result, readable = None, True
         if raw_result:
             try:
@@ -37,9 +73,16 @@ def read_actions(text):
                 result = None
             if not isinstance(result, dict):
                 result, readable = None, False
-        arguments = {name: value for name, value in row.items() if name not in ACTION_COLUMNS}
-        actions.append(Action(call_id=row["call_id"], time=row["time"], agent=row["agent"], tool=row["tool"],
-                              arguments=arguments, result=result, result_readable=readable))
+        arguments = {name: value for name, value in row.items() if name not in reserved}
+        actions.append(Action(
+            call_id=row[mapping["call_id"]],
+            time=row[mapping["time"]],
+            agent=row[mapping["agent"]],
+            tool=row[mapping["tool"]],
+            arguments=arguments,
+            result=result,
+            result_readable=readable,
+        ))
     return actions
 
 

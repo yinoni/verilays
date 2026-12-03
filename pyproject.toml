@@ -20,6 +20,8 @@ dependencies = [
 langfuse = ["langfuse>=3"]
 # `verilays mcp`: a read-only MCP server over the action store.
 mcp = ["mcp>=2.3"]
+# `verilays backfill` reading .xlsx actions or records.
+excel = ["openpyxl>=3.1"]
 
 [project.scripts]
 verilays = "verilays.cli:main"
