@@ -1,0 +1,7 @@
+tools:
+  create_booking:
+    lookup_field: {id: booking_id}
+    fields_to_compare: [start_time, email]
+    # Cancelled bookings stay in the table with this status, so a booking that isn't there never existed.
+    status_column: status
+    cancelled_value: cancelled

@@ -1,0 +1,6 @@
+tools:
+  create_booking:
+    lookup_field: {id: booking_id}
+    fields_to_compare: [start_time, email]
+    # The tool doesn't always return the booking's id: then find it by start_time and email together.
+    find_by_fields: true

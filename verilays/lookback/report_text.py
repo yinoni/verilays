@@ -1,0 +1,101 @@
+"""The look-back report as plain text."""
+import math
+
+from .compare import time_order
+
+STATUSES = ("verified", "mismatch", "missing", "ambiguous", "unchecked")
+VERIFIED_EXAMPLES = 3
+
+
+def _values(values):
+    return "  ".join(f"{column}={value}" for column, value in values.items())
+
+
+def _diff_text(verdict):
+    return "; ".join(f"{d.column}: expected {d.expected}, got {d.got}" for d in verdict.diff)
+
+
+def _table(verdicts):
+    agents = sorted({verdict.action.agent for verdict in verdicts})
+    width = max([len("agent"), *map(len, agents)])
+    lines = ["agent".ljust(width) + "".join(f"  {status}" for status in STATUSES)]
+    for agent in agents:
+        mine = [verdict.status for verdict in verdicts if verdict.action.agent == agent]
+        lines.append(agent.ljust(width) + "".join(f"  {mine.count(status):>{len(status)}}" for status in STATUSES))
+    return lines
+
+
+def _line(call_id, label, *parts):
+    return "  ".join([call_id, label, *(part for part in parts if part)])
+
+
+def _needs_attention(verdict):
+    return verdict.status in ("mismatch", "missing") or verdict.duplicate_of is not None
+
+
+def _attention_lines(verdict):
+    call_id = verdict.action.call_id
+    if verdict.status == "mismatch":
+        yield _line(call_id, verdict.reason or "mismatch", _diff_text(verdict), *verdict.notes)
+    elif verdict.status == "missing":
+        yield _line(call_id, "missing", verdict.reason)
+    if verdict.duplicate_of is not None:
+        key = ", ".join(f"{column}={value}" for column, value in verdict.key.items())
+        yield _line(call_id, "duplicate", f"same record as {verdict.duplicate_of} ({key})")
+
+
+def _example_line(verdict):
+    found = f"found by {', '.join(verdict.key)}" if verdict.found_by_fields else _values(verdict.key)
+    return _line(verdict.action.call_id, found, _values(verdict.matched), *verdict.notes)
+
+
+def _sample_sentence(attention, judged):
+    """How often the agent's calls fail, from k misses in n calls; with none, the rule of three's bound."""
+    if not judged:
+        return "No call could be checked."
+    if attention:
+        return f"{attention} of {judged} checked calls need attention ({100 * attention / judged:.0f}%)."
+    return f"No misses in {judged} calls: fewer than about 1 in {math.ceil(judged / 3)} fail."
+
+
+def _plural(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _window(verdicts, checked_at):
+    checked = f"checked at {checked_at:%Y-%m-%d %H:%M} UTC"
+    if not verdicts:
+        return f"No calls, {checked}."
+    by_time = sorted((v.action for v in verdicts), key=time_order)
+    return f"{_plural(len(verdicts), 'call')} from {by_time[0].time} to {by_time[-1].time}, {checked}."
+
+
+def render(verdicts, checked_at):
+    """The report for one look-back run; checked_at is a UTC datetime."""
+    lines = []
+    if verdicts and all(v.status == "verified" and not _needs_attention(v) for v in verdicts):
+        lines.append("The checked call passed." if len(verdicts) == 1
+                     else f"All {len(verdicts)} checked calls passed.")
+    lines += [_window(verdicts, checked_at), "", "Results per agent", *_table(verdicts)]
+
+    attention = [verdict for verdict in verdicts if _needs_attention(verdict)]
+    if attention:
+        lines += ["", "Needs attention", *(line for v in attention for line in _attention_lines(v))]
+
+    ambiguous = [verdict for verdict in verdicts if verdict.status == "ambiguous"]
+    if ambiguous:
+        lines += ["", "Changed by someone else after the call (not counted against the agent)"]
+        lines += [_line(v.action.call_id, v.reason, _diff_text(v), *v.notes) for v in ambiguous]
+
+    unchecked = [verdict for verdict in verdicts if verdict.status == "unchecked"]
+    if unchecked:
+        lines += ["", "Couldn't check", *(_line(v.action.call_id, v.reason) for v in unchecked)]
+
+    verified = [v for v in verdicts if v.status == "verified" and not _needs_attention(v)][:VERIFIED_EXAMPLES]
+    if verified:
+        lines += ["", "Verified examples", *map(_example_line, verified)]
+
+    judged = [verdict for verdict in verdicts if verdict.status in ("verified", "mismatch", "missing")]
+    lines += ["", _sample_sentence(len(attention), len(judged)),
+              "", "Verilays only read these files. It never called the agent's tools."]
+    return "\n".join(lines)

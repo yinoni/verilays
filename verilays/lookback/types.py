@@ -1,0 +1,62 @@
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Action:
+    """One past tool call: what the agent did and what the tool answered."""
+    call_id: str
+    time: str
+    agent: str
+    tool: str
+    arguments: dict
+    # The tool's answer as a dict; None when the call has no answer.
+    result: dict | None = None
+    # False when the answer was there but couldn't be read as a JSON object.
+    result_readable: bool = True
+
+
+@dataclass(frozen=True)
+class ToolSetup:
+    """How one tool's calls are checked, in the decorator's words."""
+    # {column: answer or argument name}; None finds the record by fields_to_compare together.
+    lookup_field: dict | None
+    # {column: argument name}
+    fields_to_compare: dict
+    # {column: value} for values the tool sets that aren't its arguments.
+    expected: dict = field(default_factory=dict)
+    # Without an id in the answer, find the record by fields_to_compare together.
+    find_by_fields: bool = False
+    # The column with the time the record was last changed.
+    last_changed: str | None = None
+    # The column with the record's status, and the status a cancelled record has.
+    status_column: str | None = None
+    cancelled_value: str | None = None
+
+
+@dataclass(frozen=True)
+class FieldDiff:
+    column: str
+    expected: object
+    got: object
+
+
+@dataclass
+class Verdict:
+    action: Action
+    # verified, mismatch, missing, ambiguous or unchecked
+    status: str
+    # What a person reads next to the status: "not found", "changed later", "no id in the answer", ...
+    reason: str = ""
+    diff: list = field(default_factory=list)
+    # The lookup that found the record, {column: value}.
+    key: dict = field(default_factory=dict)
+    # True when the record was found by the compared fields together, not by an id.
+    found_by_fields: bool = False
+    # The compared values of a verified record, {column: value}.
+    matched: dict = field(default_factory=dict)
+    # Notes on how values were compared, e.g. that a time was read as wall clock time.
+    notes: list = field(default_factory=list)
+    # The call id of an earlier action that resolved to the same record.
+    duplicate_of: str | None = None
+    # Index of the record in the records table, when exactly one was found.
+    record_index: int | None = None

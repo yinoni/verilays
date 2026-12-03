@@ -1,0 +1,4 @@
+id,start_time,email,name,party_size,arrival
+1,2026-11-03T10:00:00Z,dana@example.com,Dana Levi,4.0,10:00:00
+2,2026-11-03 10:00:00+00:00,omer@example.com,Omer,2,09:30:00
+3,2026-11-03T12:00:00Z,lior@example.com,Lior,3,11:00:00

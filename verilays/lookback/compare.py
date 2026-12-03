@@ -1,0 +1,134 @@
+"""The look-back check: each past action against the records as they are now. Pure: no I/O."""
+from datetime import datetime, timezone
+
+from .normalize import is_after, normalize, parse_time, same
+from .types import FieldDiff, Verdict
+
+
+def _answer_value(action, name):
+    """The value under name in the tool's answer first, then its arguments; None when neither has it."""
+    if action.result is not None and name in action.result:
+        return action.result[name]
+    return action.arguments.get(name)
+
+
+def _expected_values(action, setup):
+    """{column: the value the record should have}: the tool's argument, or the setup's expected value."""
+    values = {column: action.arguments.get(argument) for column, argument in setup.fields_to_compare.items()}
+    values.update(setup.expected)
+    return values
+
+
+def check_action(action, setup, records):
+    if not action.result_readable:
+        return Verdict(action, "unchecked", "the result wasn't readable")
+    value = None
+    if setup.lookup_field is not None:
+        [(column, name)] = setup.lookup_field.items()
+        value = _answer_value(action, name)
+    if normalize(value) is None:
+        if setup.lookup_field is None or setup.find_by_fields:
+            return _check_by_fields(action, setup, records)
+        return Verdict(action, "unchecked", f"no id in the answer ({name})")
+
+    key = {column: value}
+    found = [i for i, record in enumerate(records) if same(value, record.get(column))[0]]
+    if not found:
+        return _missing(action, setup, key)
+    if len(found) > 1:
+        return Verdict(action, "unchecked", f"more than one record matched {column}={value}", key=key)
+    [index] = found
+    return _compare(action, setup, records[index], key, index)
+
+
+def _check_by_fields(action, setup, records):
+    """No id: the record is the one whose compared fields all have the call's values."""
+    key = {column: action.arguments.get(argument) for column, argument in setup.fields_to_compare.items()}
+    found = [i for i, record in enumerate(records)
+             if all(same(value, record.get(column))[0] for column, value in key.items())]
+    if not found:
+        return _missing(action, setup, key, found_by_fields=True)
+    if len(found) > 1:
+        match = ", ".join(f"{column}={value}" for column, value in key.items())
+        return Verdict(action, "mismatch", "possible double booking", key=key, found_by_fields=True,
+                       notes=[f"{len(found)} records match {match}"])
+    [index] = found
+    verdict = _compare(action, setup, records[index], key, index)
+    verdict.found_by_fields = True
+    return verdict
+
+
+def _missing(action, setup, key, found_by_fields=False):
+    # Records with a status column keep cancelled ones, so a record that isn't there was never written.
+    # Without one, it may have been written and deleted since.
+    reason = "not found" if setup.status_column else "not found now: may have been deleted since"
+    return Verdict(action, "missing", reason, key=key, found_by_fields=found_by_fields)
+
+
+def _compare(action, setup, record, key, index):
+    diff, matched, notes = [], {}, []
+    for column, expected in _expected_values(action, setup).items():
+        got = record.get(column)
+        equal, note = same(expected, got)
+        if note:
+            notes.append(f"{column} {note}")
+        if equal:
+            matched[column] = got
+        else:
+            diff.append(FieldDiff(column, expected, got))
+
+    last_changed = record.get(setup.last_changed) if setup.last_changed else None
+    # None when the records don't say when they changed.
+    changed_after_call = is_after(last_changed, action.time) if last_changed else None
+    changed_note = f"(last changed {last_changed})" if last_changed else ""
+    cancelled = (setup.status_column is not None
+                 and same(record.get(setup.status_column), setup.cancelled_value)[0]
+                 and not same(setup.expected.get(setup.status_column), setup.cancelled_value)[0])
+
+    # Someone else changed the record after the agent's write: not the agent's fault, never a mismatch.
+    # A cancelled record without a last_changed column was cancelled after the call that wrote it.
+    if cancelled and changed_after_call is not False:
+        return Verdict(action, "ambiguous", "cancelled later", key=key, notes=[changed_note, *notes],
+                       record_index=index)
+    if diff and changed_after_call:
+        return Verdict(action, "ambiguous", "changed later", diff=diff, key=key, notes=[changed_note, *notes],
+                       record_index=index)
+    if diff:
+        return Verdict(action, "mismatch", diff=diff, key=key, notes=notes, record_index=index)
+    return Verdict(action, "verified", key=key, matched=matched, notes=notes, record_index=index)
+
+
+def time_order(action):
+    """Sort key for calls by time: instants in UTC, times without a timezone as written, unreadable last."""
+    time = parse_time(action.time)
+    if time is None:
+        return (1, datetime.min)
+    if time.tzinfo is not None:
+        time = time.astimezone(timezone.utc).replace(tzinfo=None)
+    return (0, time)
+
+
+def _mark_duplicates(verdicts):
+    """A later call of the same tool that resolves to a record an earlier call resolved to is its duplicate."""
+    first = {}
+    for verdict in sorted(verdicts, key=lambda v: time_order(v.action)):
+        if verdict.record_index is None:
+            continue
+        slot = (verdict.action.tool, verdict.record_index)
+        if slot in first:
+            verdict.duplicate_of = first[slot].action.call_id
+        else:
+            first[slot] = verdict
+
+
+def run_lookback(actions, records, setups):
+    """One Verdict per action, in the actions' order."""
+    verdicts = []
+    for action in actions:
+        setup = setups.get(action.tool)
+        if setup is None:
+            verdicts.append(Verdict(action, "unchecked", f"the setup has no check for {action.tool}"))
+        else:
+            verdicts.append(check_action(action, setup, records))
+    _mark_duplicates(verdicts)
+    return verdicts

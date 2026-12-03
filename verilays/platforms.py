@@ -17,7 +17,7 @@ STATUS_SENTENCES = {
     "verified": "Verified: the record is in the system, as the tool reported",
     "mismatch": "Mismatch: the record in the system doesn't match what the tool was expected to do",
     "missing": "Missing: we didn't find the record in the system before the deadline",
-    "ambiguous": "Ambiguous: the record matched at first, then changed after it was verified",
+    "ambiguous": "Ambiguous: someone else changed it after the agent's write",
     "expired": "Expired: the check kept failing until the deadline, so we couldn't tell",
 }
 
