@@ -1,0 +1,93 @@
+"""Write look-back verdicts into the team's action store (when VERILAYS_DSN is set)."""
+from datetime import datetime, timezone
+
+from verilays.checks import CHECKER_VERSION
+from verilays.store import find_lookback_action, upsert_lookback_action
+
+from .normalize import parse_time
+
+
+def _action_created_at(action):
+    time = parse_time(action.time)
+    if time is None:
+        return datetime.now(timezone.utc)
+    if time.tzinfo is None:
+        return time.replace(tzinfo=timezone.utc)
+    return time
+
+
+def _checked_fields(action, setup, verdict):
+    """Only the fields the check compared, for params and result."""
+    params = {}
+    for column, argument in setup.fields_to_compare.items():
+        if argument in action.arguments:
+            params[argument] = action.arguments[argument]
+    result = None
+    if setup.lookup_field:
+        [(column, name)] = setup.lookup_field.items()
+        if action.result and name in action.result:
+            result = {name: action.result[name]}
+        elif name in action.arguments:
+            params[name] = action.arguments[name]
+    return params, result
+
+
+def _evidence(verdict):
+    evidence = {}
+    if verdict.reason:
+        evidence["reason"] = verdict.reason
+    if verdict.key:
+        evidence["key"] = verdict.key
+    if verdict.diff:
+        evidence["diff"] = {d.column: {"expected": d.expected, "got": d.got} for d in verdict.diff}
+    if verdict.matched:
+        evidence["matched"] = verdict.matched
+    if verdict.notes:
+        evidence["notes"] = verdict.notes
+    if verdict.duplicate_of:
+        evidence["duplicate_of_call"] = verdict.duplicate_of
+    if verdict.found_by_fields:
+        evidence["found_by_fields"] = True
+    return evidence
+
+
+def should_check(existing, recheck):
+    """Whether this look-back action should be checked again."""
+    if existing is None or recheck:
+        return True
+    return existing["status"] == "unchecked"
+
+
+def persist_verdicts(dsn, source, verdicts, setups, checked_at, recheck=False):
+    """Write each verdict that was (re)checked. Skips final rows unless recheck. Returns counts."""
+    written = skipped = 0
+    for verdict in verdicts:
+        action = verdict.action
+        existing = find_lookback_action(dsn, source, action.call_id)
+        if not should_check(existing, recheck):
+            skipped += 1
+            continue
+        setup = setups.get(action.tool)
+        params, result = ({}, None) if setup is None else _checked_fields(action, setup, verdict)
+        system = (setup.system if setup and setup.system else "records")
+        if setup and setup.table:
+            system = f"{system}:{setup.table}" if setup.system == "postgres" else system
+        attempts = 1 if existing is None else int(existing["attempts"]) + 1
+        upsert_lookback_action(
+            dsn,
+            source=source,
+            action_type=action.tool,
+            system=system,
+            params=params,
+            result=result,
+            status=verdict.status,
+            evidence=_evidence(verdict),
+            run_id=action.trace_id or None,
+            span_id=action.call_id,
+            created_at=_action_created_at(action),
+            checked_at=checked_at,
+            checker_version=CHECKER_VERSION,
+            attempts=attempts,
+        )
+        written += 1
+    return {"written": written, "skipped": skipped}

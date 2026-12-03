@@ -3,8 +3,8 @@ from psycopg.rows import dict_row
 
 # Column order of the count table; a status not listed here goes at the end.
 STATUS_ORDER = ["verified", "pending", "mismatch", "missing", "failed", "expired", "check_error",
-                "ambiguous"]
-NEEDS_ATTENTION = ["mismatch", "missing", "failed", "expired", "check_error", "ambiguous"]
+                "ambiguous", "unchecked"]
+NEEDS_ATTENTION = ["mismatch", "missing", "failed", "expired", "check_error", "ambiguous", "unchecked"]
 
 
 def report(dsn):
@@ -61,6 +61,9 @@ def attention_line(row):
         reasons.append("changed after verified: no longer found")
     elif status == "missing":
         reasons.append(f"not found after {row['deadline_at'] - row['created_at']}")
+    elif status == "unchecked":
+        evidence_reason = (evidence or {}).get("reason")
+        reasons.append(evidence_reason or "couldn't check")
     elif status == "expired":
         reasons.append(f"no check succeeded: {row['error']}")
     elif status in ("failed", "check_error"):

@@ -11,7 +11,8 @@ MAX_LIMIT = 500
 
 # A final verdict can't change any more. missing, ambiguous, expired and failed are final when set.
 # mismatch and verified are final once the deadline passes; before it, a later check can still flip them.
-FINAL = ("(a.status IN ('missing', 'ambiguous', 'expired', 'failed')"
+# unchecked is not a final worker verdict, but look-back surfaces it in report/MCP as its own group.
+FINAL = ("(a.status IN ('missing', 'ambiguous', 'expired', 'failed', 'unchecked')"
          " OR (a.status IN ('mismatch', 'verified') AND a.deadline_at <= now()))")
 
 LIST_ACTIONS_DESCRIPTION = (

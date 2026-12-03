@@ -33,6 +33,9 @@ class ToolSetup:
     # The column with the record's status, and the status a cancelled record has.
     status_column: str | None = None
     cancelled_value: str | None = None
+    # Live check: "postgres", "google_calendar", or a records file (None / "records").
+    system: str | None = None
+    table: str | None = None
 
 
 @dataclass(frozen=True)

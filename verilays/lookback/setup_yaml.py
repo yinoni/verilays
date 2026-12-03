@@ -58,5 +58,7 @@ def read_setup(text):
                                      find_by_fields=bool(config.get("find_by_fields", False)),
                                      last_changed=config.get("last_changed"),
                                      status_column=config.get("status_column"),
-                                     cancelled_value=config.get("cancelled_value"))
+                                     cancelled_value=config.get("cancelled_value"),
+                                     system=config.get("system"),
+                                     table=config.get("table"))
     return tools

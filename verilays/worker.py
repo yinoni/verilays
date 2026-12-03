@@ -88,9 +88,11 @@ def run_once(now=None):
             while True:
                 # The row locks are held until the batch commits, so a second worker skips these rows.
                 with conn.transaction():
+                    # Look-back rows (source set) and unchecked look-back retries are never the worker's job.
                     rows = conn.execute(
                         "SELECT * FROM verilays_actions"
-                        " WHERE (status = 'pending' OR (status IN ('mismatch', 'verified') AND deadline_at > %s))"
+                        " WHERE source IS NULL"
+                        " AND (status = 'pending' OR (status IN ('mismatch', 'verified') AND deadline_at > %s))"
                         " AND (created_at, action_id) > (%s, %s)"
                         " ORDER BY created_at, action_id LIMIT %s FOR UPDATE SKIP LOCKED",
                         (now, *after, BATCH_SIZE),
