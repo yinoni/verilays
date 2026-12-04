@@ -1,7 +1,7 @@
 """The YAML setup: how each tool's calls are checked, in the decorator's words.
 
     columns:                                   # optional: the actions table's own column names
-      tool: function_name                      # call_id, time, agent, tool, result
+      tool: function_name                      # call_id, time, agent, tool, result, ended_at
       time: called_at
     tools:
       create_booking:
@@ -24,7 +24,7 @@ KEYS = {"system", "table", "lookup_field", "fields_to_compare", "expected", "fin
         "status_column", "cancelled_value", "one_record_per_call"}
 
 
-COLUMN_KEYS = {"call_id", "time", "agent", "tool", "result"}
+COLUMN_KEYS = {"call_id", "time", "agent", "tool", "result", "ended_at"}
 
 
 def read_columns(text):

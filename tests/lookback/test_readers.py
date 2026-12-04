@@ -200,3 +200,19 @@ def test_summarize_tools_lists_name_count_and_example_fields():
     assert summary[0]["tool"] == "create_booking"
     assert summary[0]["count"] == 4
     assert "start_time" in summary[0]["example_fields"]
+
+
+def test_a_retell_call_gives_its_end_so_the_agents_writes_during_it_arent_later_changes():
+    from verilays.lookback.retell import read_retell_actions
+
+    [action] = read_retell_actions([{
+        "call_id": "call_1", "agent_id": "agent_reception",
+        "start_timestamp": 1764759600000, "end_timestamp": 1764760140000,  # a 9-minute call
+        "transcript_with_tool_calls": [
+            {"role": "tool_call_invocation", "tool_call_id": "tc_1", "name": "create_booking", "arguments": "{}"},
+            {"role": "tool_call_result", "tool_call_id": "tc_1", "content": "{\"event_id\": \"e1\"}"},
+        ],
+    }])
+
+    assert action.time == "2025-12-03T11:00:00Z"
+    assert action.ended_at == "2025-12-03T11:09:00Z"

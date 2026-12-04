@@ -20,11 +20,21 @@ def _parse_jsonish(value):
         return text, True
 
 
+def _ms_time(ms):
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _call_time(call):
     if call.get("start_timestamp") is not None:
-        ms = call["start_timestamp"]
-        return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return _ms_time(call["start_timestamp"])
     return call.get("start_time") or call.get("created_at") or ""
+
+
+def _call_end(call):
+    """When the call ended: the agent's writes during it land before then."""
+    if call.get("end_timestamp") is not None:
+        return _ms_time(call["end_timestamp"])
+    return call.get("end_time") or None
 
 
 def read_retell_actions(data):
@@ -34,6 +44,7 @@ def read_retell_actions(data):
     for call in calls:
         agent = str(call.get("agent_id") or call.get("agent") or "")
         time = _call_time(call)
+        ended_at = _call_end(call)
         by_id = {}
         for item in call.get("transcript_with_tool_calls") or []:
             role = item.get("role")
@@ -65,5 +76,6 @@ def read_retell_actions(data):
                 result=info["result"],
                 result_readable=info["readable"],
                 trace_id=str(call.get("call_id") or ""),
+                ended_at=ended_at,
             ))
     return actions

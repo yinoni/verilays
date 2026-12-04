@@ -1,7 +1,8 @@
 """The generic actions and records CSVs (and tables with the same columns).
 
 Actions: one call per row. Reserved columns (guessed by name when unnamed): call_id, time, agent,
-tool, result (the tool's answer as a JSON object). Every other column is one of the tool's arguments.
+tool, result (the tool's answer as a JSON object), and optionally ended_at (when the call ended, e.g. a
+phone call's end). Every other column is one of the tool's arguments.
 Records: one record per row, a column per field.
 """
 import csv
@@ -21,6 +22,7 @@ _ALIASES = {
     "agent": {"agent_id", "agentid", "assistant", "assistant_id", "assistantid"},
     "tool": {"tool_name", "toolname", "action", "action_type"},
     "result": {"output", "answer", "return"},
+    "ended_at": {"endedat", "call_ended_at", "end_timestamp"},
 }
 
 
@@ -52,7 +54,7 @@ def _rows(text):
 
 
 def read_actions(text, tool_column=None, call_id_column=None, time_column=None, agent_column=None,
-                 result_column=None):
+                 result_column=None, ended_at_column=None):
     reader = csv.DictReader(io.StringIO(text))
     fieldnames = list(reader.fieldnames or [])
     if not fieldnames:
@@ -63,6 +65,7 @@ def read_actions(text, tool_column=None, call_id_column=None, time_column=None, 
         "agent": _guess_column(fieldnames, "agent", agent_column),
         "tool": _guess_column(fieldnames, "tool", tool_column),
         "result": _guess_column(fieldnames, "result", result_column),
+        "ended_at": _guess_column(fieldnames, "ended_at", ended_at_column),
     }
     missing = [name for name in ("call_id", "time", "agent", "tool") if mapping[name] is None]
     if missing:
@@ -88,6 +91,7 @@ def read_actions(text, tool_column=None, call_id_column=None, time_column=None, 
             arguments=arguments,
             result=result,
             result_readable=readable,
+            ended_at=(row.get(mapping["ended_at"]) or None) if mapping["ended_at"] else None,
         ))
     return actions
 

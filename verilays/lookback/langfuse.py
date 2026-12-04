@@ -48,6 +48,7 @@ def read_langfuse_actions(data):
         actions.append(Action(
             call_id=str(row.get("id") or ""),
             time=str(row.get("startTime") or row.get("start_time") or ""),
+            ended_at=row.get("endTime") or row.get("end_time") or None,
             agent=_agent(row),
             tool=str(row.get("name") or ""),
             arguments=_as_dict(row.get("input")),
