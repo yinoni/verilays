@@ -1,10 +1,11 @@
 """Pull past calls straight from Retell, Vapi or Langfuse, with the team's own key.
 
 Gentle by default: the latest 50 calls (Langfuse: 50 tool calls per tool), chosen from the list before
-any call is fetched one by one, at about 5 requests a second. Only reads: it lists calls and gets them.
+any call is fetched one by one, at about 5 requests a second. Only reads: it lists calls and gets them
+(writing verdicts onto Retell calls is writeback.py, and only when asked).
 
 Keys come from environment variables:
-    Retell     RETELL_API_KEY (any key: only list-calls and get-call are used)
+    Retell     RETELL_API_KEY (any key: only list-calls and get-call are used; --write-to-retell also update-call)
     Vapi       VAPI_API_KEY (the private key)
     Langfuse   LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, and LANGFUSE_BASE_URL or LANGFUSE_HOST
 Each platform's address can be changed with RETELL_BASE_URL / VAPI_BASE_URL (tests point them at a fake).
@@ -68,10 +69,13 @@ class _Http:
             url = f"{url}?{urllib.parse.urlencode(params, doseq=True)}"
         return self._send(urllib.request.Request(url, headers=self.headers))
 
-    def post(self, url, body):
+    def post(self, url, body, method="POST"):
         headers = {**self.headers, "Content-Type": "application/json"}
         return self._send(urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers,
-                                                 method="POST"))
+                                                 method=method))
+
+    def patch(self, url, body):
+        return self.post(url, body, method="PATCH")
 
 
 @dataclass
@@ -86,6 +90,8 @@ class Pulled:
     total: int | None
     unit: str
     sample: int | None
+    # The --tool filter, when there was one: the actions hold only these tools.
+    tools: tuple = ()
 
     def summary(self):
         window = f"{_iso(self.since)} to {_iso(self.until)}"
@@ -321,7 +327,7 @@ def pull(platform, since, until=None, agents=(), tools=(), sample=DEFAULT_SAMPLE
         actions = [a for a in actions if a.tool in tools or a.fetch_error]
     # Platforms list newest first; the report and the duplicate check read oldest first, like a file.
     actions.sort(key=time_order)
-    return Pulled(platform, actions, since, until, taken, total, unit, sample)
+    return Pulled(platform, actions, since, until, taken, total, unit, sample, tuple(tools))
 
 
 LEAN_FORMAT = "verilays_actions"
@@ -351,8 +357,11 @@ def lean_file(pulled, setups):
             row["result"] = {lookup: action.result[lookup]} if lookup in action.result else {}
         rows.append(row)
     lines = ",\n".join("    " + json.dumps(row, ensure_ascii=False) for row in rows)
+    # Every call of these tools is in the file (and no other tool): what a write-back needs to know.
+    held = sorted(tool for tool in setups if not pulled.tools or tool in pulled.tools)
     text = (f'{{"{LEAN_FORMAT}": 1, "source": {json.dumps(pulled.platform)}, '
-            f'"pulled": {json.dumps(pulled.summary())},\n  "actions": [\n{lines}\n  ]}}\n')
+            f'"pulled": {json.dumps(pulled.summary())}, "tools": {json.dumps(held)},\n'
+            f'  "actions": [\n{lines}\n  ]}}\n')
     return text, len(rows)
 
 

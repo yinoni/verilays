@@ -227,9 +227,11 @@ tools:
 
 Without `--setup`, it lists the tools it found and drafts a setup from the two files. `--from retell`
 (or `vapi`, `langfuse`) pulls the calls straight from the platform with your own key instead of a file.
+With Retell calls, `--write-to-retell` (off unless you pass it) also writes each call's verdict onto the
+call, as a `verilays` entry beside your own metadata; only verdicts that changed since the last run are written.
 [examples/lookback](examples/lookback/README.md) walks through all of it by hand.
 
-A call is verified when every compared field matches, a mismatch when one differs (the report shows the column, the expected value and the value there now), and missing when the record isn't there. Changed or cancelled after the call is ambiguous: someone else changed it after the agent's write, and it isn't counted against the agent. Verilays only reads these files. It never calls the agent's tools.
+A call is verified when every compared field matches, a mismatch when one differs (the report shows the column, the expected value and the value there now), and missing when the record isn't there. Changed or cancelled after the call is ambiguous: someone else changed it after the agent's write, and it isn't counted against the agent. Verilays only reads, unless you ask it to write the verdicts back (`--write-to-retell`, the Langfuse score). It never calls the agent's tools.
 
 ## Statuses
 

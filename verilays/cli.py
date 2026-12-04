@@ -125,9 +125,14 @@ def _pull(platform, since, until, agents, tools, sample, rate):
               help="Max requests per second to the platform (--from) and to live systems. Default 5.")
 @click.option("--no-langfuse-scores", is_flag=True, default=False,
               help="With --from langfuse: don't send the verdicts back to Langfuse as the verilays score.")
+@click.option("--write-to-retell", is_flag=True, default=False,
+              help="Retell calls only: write each call's verdict onto the call, as a `verilays` entry in its "
+                   "metadata (the call's other metadata is kept). Needs a RETELL_API_KEY that can edit calls.")
 def backfill(actions_path, platform, since, until, agents, tools, sample, records_path, setup_path, source,
-             recheck, rate, no_langfuse_scores):
-    """Check past calls from files or live systems. Only reads; never calls the agent's tools."""
+             recheck, rate, no_langfuse_scores, write_to_retell):
+    """Check past calls from files or live systems. Only reads, unless asked to write the verdicts back
+    (--write-to-retell, the Langfuse score); never calls the agent's tools.
+    """
     import datetime
 
     from verilays import lookback
@@ -139,6 +144,13 @@ def backfill(actions_path, platform, since, until, agents, tools, sample, record
 
     if (actions_path is None) == (platform is None):
         raise click.UsageError("pass --actions FILE or --from retell|vapi|langfuse (one of them)")
+    # None: the file can't be read, and reading it below says why.
+    if write_to_retell and (platform or _source_or_none(actions_path)) not in ("retell", None):
+        raise click.UsageError("--write-to-retell works on Retell calls: use --from retell, or a Retell export "
+                               "(or a file `verilays pull --from retell` wrote) as --actions")
+    if write_to_retell and tools:
+        raise click.UsageError("--write-to-retell writes one note per call, so it needs every tool of the call: "
+                               "leave out --tool")
 
     setup_text = None
     if setup_path is not None:
@@ -169,6 +181,13 @@ def backfill(actions_path, platform, since, until, agents, tools, sample, record
         setups = lookback.read_setup(setup_text)
     except lookback.FileError as e:
         raise click.ClickException(str(e))
+
+    if write_to_retell and actions_path is not None:
+        held = _lean_file_tools(actions_path)
+        if held is not None and not set(setups) <= set(held):
+            raise click.UsageError(
+                f"--write-to-retell writes one note per call, so it needs every tool the setup checks, but this "
+                f"file holds only {', '.join(held) or 'no tools'}: pull it again without --tool, with this setup")
 
     live = any((s.system or "").split(":")[0] in ("postgres", "google_calendar") for s in setups.values())
     if not live and records_path is None:
@@ -224,10 +243,21 @@ def backfill(actions_path, platform, since, until, agents, tools, sample, record
         counts = persist_verdicts(dsn, source, verdicts, setups, checked_at, recheck=recheck)
         click.echo(f"Store ({source}): wrote {counts['written']}, skipped {counts['skipped']}.", err=True)
 
+    wrote = []
     if platform == "langfuse" and not no_langfuse_scores:
-        _send_langfuse_scores(verdicts)
+        sent = _send_langfuse_scores(verdicts)
+        if sent:
+            wrote.append(f"sent {_count(sent, 'verdict')} to Langfuse as the verilays score")
+    if write_to_retell:
+        written = _write_to_retell(verdicts, checked_at, limiter)
+        if written:
+            wrote.append(f"wrote the verdict onto {_count(written, 'Retell call')} (the verilays metadata entry)")
 
-    click.echo(lookback.render(verdicts, checked_at, source=source if dsn else None, pulled=pulled))
+    click.echo(lookback.render(verdicts, checked_at, source=source if dsn else None, pulled=pulled, wrote=wrote))
+
+
+def _count(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
 
 
 def _send_langfuse_scores(verdicts):
@@ -239,11 +269,53 @@ def _send_langfuse_scores(verdicts):
     except ImportError:
         click.echo("Not sent to Langfuse: install the langfuse extra (pip install \"verilays[langfuse]\") to "
                    "see the verdicts as scores there.", err=True)
-        return
+        return 0
     except Exception as e:  # the report matters more than the scores: say so and carry on
         click.echo(f"Couldn't send the verdicts to Langfuse: {e}", err=True)
-        return
+        return 0
     click.echo(f"Langfuse: sent {sent} verdicts as the verilays score.", err=True)
+    return sent
+
+
+def _source_or_none(actions_path):
+    from verilays import lookback
+
+    try:
+        return lookback.default_source(actions_path)
+    except lookback.FileError:
+        return None
+
+
+def _lean_file_tools(actions_path):
+    """The tools a `verilays pull` file holds every call of; None for any other file."""
+    import json
+
+    try:
+        with open(actions_path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or "verilays_actions" not in data:
+        return None
+    tools = data.get("tools")
+    return [str(tool) for tool in tools] if isinstance(tools, list) else []
+
+
+def _write_to_retell(verdicts, checked_at, limiter):
+    """Each call's verdict onto the Retell call; returns how many were written. A failure is said, never
+    stops the report or the store.
+    """
+    from verilays.lookback.writeback import call_notes, write_to_retell
+
+    try:
+        done = write_to_retell(call_notes(verdicts, checked_at), limiter)
+    except Exception as e:  # the report matters more than the notes: say so and carry on
+        click.echo(f"Couldn't write the verdicts back to Retell: {e}", err=True)
+        return 0
+    for message in done.messages:
+        click.echo(message, err=True)
+    click.echo(done.summary(), err=True)
+    return done.written
 
 
 @main.command("pull")

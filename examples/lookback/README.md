@@ -160,6 +160,55 @@ Things to try:
 With a real key, it reads the last 7 days by default (`--since 7d`) and the latest 50 calls
 (`--sample 50`, or `all`), at most 5 requests a second (`--rate`).
 
+### Write each verdict onto the Retell call (opt-in)
+
+With `--write-to-retell`, each Retell call gets its verdict as a `verilays` entry in the call's metadata,
+so the team sees it in Retell next to the call. Restart the fake with some metadata of the team's own on
+one call:
+
+```bash
+uv run python examples/lookback/fake_platforms.py --metadata 'call_04={"crm_ticket": "T-88"}'
+```
+
+```bash
+uv run verilays backfill --from retell --since 2026-12-01 --until 2026-12-10 --records examples/lookback/calendar.ics --setup examples/lookback/setup.yaml --write-to-retell
+```
+
+It prints `Retell: wrote the verdict onto 8 calls.`, and the report's last line says it wrote. Look at
+call_04 as Retell now has it:
+
+```bash
+curl -s -H "Authorization: Bearer $RETELL_API_KEY" $RETELL_BASE_URL/v2/get-call/call_04 | python3 -m json.tool | tail -9
+```
+
+```
+"metadata": {
+    "crm_ticket": "T-88",
+    "verilays": {
+        "status": "missing",
+        "reason": "create_booking tc_04a: not found",
+        "checked_at": "..."
+    }
+}
+```
+
+The team's own `crm_ticket` is still there. The status is the call's worst: `mismatch`, `missing` or
+`duplicate` first, then `ambiguous`, else `verified`. A call with nothing checked (no setup for its tools)
+gets no note, and a call that couldn't be fetched, or with a tool call that couldn't be checked this run,
+keeps the note it had: a note from part of a call could say `verified` over a missing booking. For the same
+reason `--tool` can't be combined with `--write-to-retell`, and neither can a file `verilays pull` wrote with
+`--tool` or with a smaller setup.
+
+| Run | Expected result |
+|---|---|
+| run it again | `wrote the verdict onto 0 calls, 8 unchanged since the last run`: nothing is written when the verdict is the same |
+| leave out `--write-to-retell` | nothing is written: it's off unless asked |
+| `export RETELL_API_KEY=readonly` (the fake's read-only key), on a fresh fake | says once `Your Retell key can't edit calls, so the verdicts weren't written back`, and the report still prints |
+| restart the fake with `--fail-update call_03` | `Couldn't write the verdict onto call call_03: HTTP 500 ...`, the other 7 written |
+| `--from vapi --write-to-retell` | stops: it works on Retell calls only (Vapi calls have no place for it) |
+
+With a real key it needs one that can edit calls; a read-only key still checks, it just can't write.
+
 ### A file instead of a key
 
 A team that would rather not hand over a key can run `verilays pull` themselves and send the file. It

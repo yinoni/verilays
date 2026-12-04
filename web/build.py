@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "web" / "try"
 CORE = ROOT / "verilays" / "lookback"
 EXAMPLES = ROOT / "examples" / "lookback"
-# Only these need what a browser doesn't have (a database, Google, the store).
-SERVER_ONLY = {"live.py", "persist.py"}
+# Only these need what a browser doesn't have (a database, Google, the store), or write to an account.
+SERVER_ONLY = {"live.py", "persist.py", "writeback.py"}
 EXAMPLE_FILES = ["calls.json", "calendar.ics"]
 
 

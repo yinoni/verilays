@@ -347,6 +347,8 @@ def test_langfuse_verdicts_go_back_as_the_verilays_score_and_unchecked_never_doe
     assert by_observation["tc_03a"]["trace_id"] == "call_03"
     assert by_observation["tc_01b"]["value"] == "ambiguous"
     assert "Langfuse: sent 9 verdicts" in result.output
+    # The report's last line no longer says it only read.
+    assert "and sent 9 verdicts to Langfuse as the verilays score. It never called" in result.output
 
     # A rerun sends the same score ids, so Langfuse replaces the scores instead of adding more.
     first_ids = {score["score_id"] for score in client.scores}
