@@ -157,7 +157,7 @@ def test_values_are_compared_after_light_normalisation():
 
 
 def test_the_ambiguous_sentence_covers_any_change_after_the_agents_write():
-    assert describe("ambiguous", {}) == "Ambiguous: someone else changed it after the agent's write"
+    assert describe("ambiguous", {}) == "Ambiguous: the record changed after the agent's write (someone else changed it, or it changed after it was verified)"
 
 
 def test_mismatch_shows_the_column_the_expected_and_the_observed_value():
