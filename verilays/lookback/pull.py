@@ -90,6 +90,8 @@ class Pulled:
     total: int | None
     unit: str
     sample: int | None
+    # The --tool filter, when there was one: the actions hold only these tools.
+    tools: tuple = ()
 
     def summary(self):
         window = f"{_iso(self.since)} to {_iso(self.until)}"
@@ -325,7 +327,7 @@ def pull(platform, since, until=None, agents=(), tools=(), sample=DEFAULT_SAMPLE
         actions = [a for a in actions if a.tool in tools or a.fetch_error]
     # Platforms list newest first; the report and the duplicate check read oldest first, like a file.
     actions.sort(key=time_order)
-    return Pulled(platform, actions, since, until, taken, total, unit, sample)
+    return Pulled(platform, actions, since, until, taken, total, unit, sample, tuple(tools))
 
 
 LEAN_FORMAT = "verilays_actions"
@@ -355,8 +357,11 @@ def lean_file(pulled, setups):
             row["result"] = {lookup: action.result[lookup]} if lookup in action.result else {}
         rows.append(row)
     lines = ",\n".join("    " + json.dumps(row, ensure_ascii=False) for row in rows)
+    # Every call of these tools is in the file (and no other tool): what a write-back needs to know.
+    held = sorted(tool for tool in setups if not pulled.tools or tool in pulled.tools)
     text = (f'{{"{LEAN_FORMAT}": 1, "source": {json.dumps(pulled.platform)}, '
-            f'"pulled": {json.dumps(pulled.summary())},\n  "actions": [\n{lines}\n  ]}}\n')
+            f'"pulled": {json.dumps(pulled.summary())}, "tools": {json.dumps(held)},\n'
+            f'  "actions": [\n{lines}\n  ]}}\n')
     return text, len(rows)
 
 

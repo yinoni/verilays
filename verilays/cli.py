@@ -182,6 +182,13 @@ def backfill(actions_path, platform, since, until, agents, tools, sample, record
     except lookback.FileError as e:
         raise click.ClickException(str(e))
 
+    if write_to_retell and actions_path is not None:
+        held = _lean_file_tools(actions_path)
+        if held is not None and not set(setups) <= set(held):
+            raise click.UsageError(
+                f"--write-to-retell writes one note per call, so it needs every tool the setup checks, but this "
+                f"file holds only {', '.join(held) or 'no tools'}: pull it again without --tool, with this setup")
+
     live = any((s.system or "").split(":")[0] in ("postgres", "google_calendar") for s in setups.values())
     if not live and records_path is None:
         raise click.UsageError("pass --records, or set system: postgres / google_calendar in the setup")
@@ -277,6 +284,21 @@ def _source_or_none(actions_path):
         return lookback.default_source(actions_path)
     except lookback.FileError:
         return None
+
+
+def _lean_file_tools(actions_path):
+    """The tools a `verilays pull` file holds every call of; None for any other file."""
+    import json
+
+    try:
+        with open(actions_path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or "verilays_actions" not in data:
+        return None
+    tools = data.get("tools")
+    return [str(tool) for tool in tools] if isinstance(tools, list) else []
 
 
 def _write_to_retell(verdicts, checked_at, limiter):

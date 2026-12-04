@@ -112,8 +112,8 @@ def _failed(done, in_a_row, message):
     done.failed += 1
     done.messages.append(message)
     if in_a_row + 1 >= FAILURES_IN_A_ROW and not done.written:
-        done.messages.append(f"Stopped after {FAILURES_IN_A_ROW} failures in a row: check the key can edit calls "
-                             "and that Retell is up. The report and the store are unaffected.")
+        done.messages.append(f"Stopped after {FAILURES_IN_A_ROW} failures in a row, none written (the reasons are "
+                             "above). The report and the store are unaffected.")
         return True
     return False
 

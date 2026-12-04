@@ -179,3 +179,20 @@ def test_an_unexpected_error_in_the_write_back_still_prints_the_report(fake, mon
     assert result.exit_code == 0, result.output
     assert "Couldn't write the verdicts back to Retell:" in result.output
     assert "3 of 7 checked calls need attention (43%)." in result.output
+
+
+def test_a_pulled_file_with_only_some_tools_cant_be_written_back(fake, tmp_path):
+    fake()
+    narrow, full = tmp_path / "narrow.json", tmp_path / "full.json"
+    setup = str(KIT / "setup.yaml")
+    assert run("pull", "--from", "retell", *WINDOW, "--setup", setup, "--tool", "create_booking",
+               "--out", str(narrow)).exit_code == 0
+    assert run("pull", "--from", "retell", *WINDOW, "--setup", setup, "--out", str(full)).exit_code == 0
+
+    refused = run("backfill", "--actions", str(narrow), *CHECK, "--write-to-retell")
+    assert refused.exit_code == 2
+    assert "this file holds only create_booking" in refused.output
+
+    result = run("backfill", "--actions", str(full), *CHECK, "--write-to-retell")
+    assert result.exit_code == 0, result.output
+    assert "Retell: wrote the verdict onto 8 calls." in result.output

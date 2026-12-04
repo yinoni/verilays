@@ -196,7 +196,8 @@ The team's own `crm_ticket` is still there. The status is the call's worst: `mis
 `duplicate` first, then `ambiguous`, else `verified`. A call with nothing checked (no setup for its tools)
 gets no note, and a call that couldn't be fetched, or with a tool call that couldn't be checked this run,
 keeps the note it had: a note from part of a call could say `verified` over a missing booking. For the same
-reason `--tool` can't be combined with `--write-to-retell`.
+reason `--tool` can't be combined with `--write-to-retell`, and neither can a file `verilays pull` wrote with
+`--tool` or with a smaller setup.
 
 | Run | Expected result |
 |---|---|
