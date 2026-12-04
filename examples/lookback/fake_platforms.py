@@ -56,7 +56,9 @@ def as_langfuse(call):
 
 
 class Platforms:
-    def __init__(self, calls, fail=(), page_size=1000):
+    def __init__(self, calls, fail=(), page_size=1000, empty=()):
+        # Calls whose get answers 200 with an empty body (null).
+        self.empty = set(empty)
         # The most a list answers at once, whatever the limit asked: smaller shows the paging.
         self.page_size = page_size
         self.calls = sorted(calls, key=lambda call: call["start_timestamp"], reverse=True)
@@ -87,7 +89,8 @@ class Platforms:
         agent = query.get("assistantId")
         found = [as_vapi(c) for c in self.calls if low <= c["start_timestamp"] < high
                  and (agent is None or c["agent_id"] == agent)]
-        return [{k: v for k, v in c.items() if k != "messages"} for c in found][:int(query.get("limit", 100))]
+        limit = min(int(query.get("limit", 100)), self.page_size)
+        return [{k: v for k, v in c.items() if k != "messages"} for c in found][:limit]
 
     def langfuse_list(self, query):
         low = _ms(query["fromStartTime"]) if "fromStartTime" in query else 0
@@ -103,6 +106,8 @@ class Platforms:
     def get(self, platform, call_id):
         if call_id in self.fail:
             return 500, {"error": "internal error"}
+        if call_id in self.empty:
+            return 200, None
         [call] = [c for c in self.calls if c["call_id"] == call_id] or [None]
         if call is None:
             return 404, {"error": "not found"}
@@ -154,10 +159,10 @@ def _handler(platforms):
     return Handler
 
 
-def start(calls=None, fail=(), port=0, page_size=1000):
+def start(calls=None, fail=(), port=0, page_size=1000, empty=()):
     """Serve in a background thread. Returns (server, platforms, base url); server.shutdown() stops it."""
     calls = json.loads(CALLS.read_text()) if calls is None else calls
-    platforms = Platforms(calls, fail, page_size)
+    platforms = Platforms(calls, fail, page_size, empty)
     server = ThreadingHTTPServer(("127.0.0.1", port), _handler(platforms))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, platforms, f"http://127.0.0.1:{server.server_address[1]}"

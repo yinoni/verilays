@@ -251,14 +251,14 @@ def _send_langfuse_scores(verdicts):
 @click.option("--setup", "setup_path", required=True, type=click.Path(exists=True, dir_okay=False),
               help="YAML: which tools are checked and which fields compared; only those go in the file.")
 @click.option("--out", "out_path", required=True, type=click.Path(dir_okay=False, writable=True),
-              help="Where to write the actions CSV.")
+              help="Where to write the actions file (JSON), e.g. actions.json.")
 @click.option("--rate", "rate", type=float, default=5.0, help="Max requests per second. Default 5.")
 def pull_command(platform, since, until, agents, tools, sample, setup_path, out_path, rate):
     """Write a lean actions file: only the tools the setup checks and the fields it compares.
     Send it instead of a key; `verilays backfill --actions FILE` reads it back.
     """
     from verilays import lookback
-    from verilays.lookback.pull import lean_csv
+    from verilays.lookback.pull import lean_file
 
     if platform is None:
         raise click.UsageError("pass --from retell|vapi|langfuse")
@@ -268,8 +268,8 @@ def pull_command(platform, since, until, agents, tools, sample, setup_path, out_
         except lookback.FileError as e:
             raise click.ClickException(str(e))
     pulled = _pull(platform, since, until, agents, tools, sample, rate)
-    text, rows = lean_csv(pulled.actions, setups)
-    with open(out_path, "w", encoding="utf-8", newline="") as f:
+    text, rows = lean_file(pulled, setups)
+    with open(out_path, "w", encoding="utf-8") as f:
         f.write(text)
     click.echo(pulled.summary(), err=True)
     failed = sum(1 for action in pulled.actions if action.fetch_error)

@@ -3,9 +3,8 @@
 The fake (examples/lookback/fake_platforms.py) serves the clinic kit's week of calls in each platform's
 own shape, so a pull must give the same verdicts as the kit's calls.json read from the file.
 """
-import csv
 import importlib.util
-import io
+import json
 import time
 import uuid
 from pathlib import Path
@@ -198,18 +197,18 @@ def test_requests_are_spaced_by_the_rate(fake):
 
 def test_pull_writes_only_the_checked_tools_and_compared_fields_and_backfill_reads_it_back(fake, tmp_path):
     fake()
-    out = tmp_path / "actions.csv"
+    out = tmp_path / "actions.json"
 
     result = run("pull", "--from", "retell", *WINDOW, "--setup", str(KIT / "setup.yaml"), "--out", str(out),
                  "--rate", "1000")
 
     assert result.exit_code == 0, result.output
-    rows = list(csv.DictReader(io.StringIO(out.read_text())))
+    written = json.loads(out.read_text())
+    rows = written["actions"]
     assert {row["tool"] for row in rows} == {"create_booking", "reschedule_booking"}
     assert len(rows) == 9
     # Only what the setup compares: the patient's name never leaves.
-    assert set(rows[0]) == {"call_id", "time", "ended_at", "agent", "tool", "result", "start_time", "email", "event_id",
-                            "new_start_time"}
+    assert set(rows[0]["arguments"]) == {"start_time", "email"}
     assert "Dana Levi" not in out.read_text()
 
     checked = run("backfill", "--actions", str(out), *CHECK)
@@ -217,6 +216,87 @@ def test_pull_writes_only_the_checked_tools_and_compared_fields_and_backfill_rea
     assert "3 of 7 checked calls need attention (43%)." in checked.output
     assert "tc_06b  duplicate  same record as tc_06a" in checked.output
     assert "tc_01b  changed later" in checked.output
+
+
+def retell_call(call_id, start_ms, *tool_calls, agent="agent_a"):
+    """A Retell call: tool_calls are (tool call id, name, arguments dict, result dict)."""
+    transcript = []
+    for tid, name, arguments, answer in tool_calls:
+        transcript.append({"role": "tool_call_invocation", "tool_call_id": tid, "name": name,
+                           "arguments": json.dumps(arguments)})
+        transcript.append({"role": "tool_call_result", "tool_call_id": tid, "content": json.dumps(answer)})
+    return {"call_id": call_id, "agent_id": agent, "start_timestamp": start_ms,
+            "transcript_with_tool_calls": transcript}
+
+
+DEC_8 = 1796688000000  # 2026-12-08T00:00:00Z
+
+
+def test_the_lean_file_keeps_types_odd_argument_names_and_an_update_that_echoes_its_id(fake, tmp_path):
+    """Two updates of one record aren't a duplicate; a true stays a boolean; an argument named "time"
+    stays an argument and the call keeps its own time.
+    """
+    def update(tid, start):
+        return (tid, "move_visit", {"visit_id": "v1", "time": "10:00", "confirmed": True, "note": "x"},
+                {"visit_id": "v1", "status": "moved"})
+
+    fake(calls=[retell_call("call_1", DEC_8 + 3_600_000, update("tc_1", 0)),
+                retell_call("call_2", DEC_8 + 7_200_000, update("tc_2", 0))])
+    setup = tmp_path / "setup.yaml"
+    setup.write_text("tools:\n  move_visit:\n    lookup_field: {id: visit_id}\n"
+                     "    fields_to_compare: {slot: time, confirmed: confirmed}\n")
+    records = tmp_path / "records.json"
+    records.write_text(json.dumps([{"id": "v1", "slot": "10:00", "confirmed": True}]))
+    out = tmp_path / "actions.json"
+
+    direct = run("backfill", "--from", "retell", *WINDOW, "--records", str(records), "--setup", str(setup),
+                 "--rate", "1000")
+    pulled = run("pull", "--from", "retell", *WINDOW, "--setup", str(setup), "--out", str(out), "--rate", "1000")
+    from_file = run("backfill", "--actions", str(out), "--records", str(records), "--setup", str(setup))
+
+    assert pulled.exit_code == 0, pulled.output
+    assert "All 2 checked calls passed." in direct.output
+    assert "All 2 checked calls passed." in from_file.output
+    assert "from 2026-12-08T01:00:00Z to 2026-12-08T02:00:00Z" in from_file.output
+    assert json.loads(out.read_text())["actions"][0]["arguments"] == {"visit_id": "v1", "time": "10:00",
+                                                                      "confirmed": True}
+
+
+def test_vapi_pages_back_through_the_window_and_counts_every_call(fake, monkeypatch):
+    from verilays.lookback import pull
+
+    monkeypatch.setattr(pull, "VAPI_PAGE", 3)
+    served = fake(page_size=3)
+
+    report = backfill("vapi", "--sample", "all")
+
+    lists = [query for method, path, query in served.requests if path == "/vapi/call"]
+    assert len(lists) == 3  # 3 + 3 + 2
+    assert "checked all 8 calls" in report
+    assert "3 of 7 checked calls need attention (43%)." in report
+
+
+def test_when_a_list_stops_early_the_report_never_says_all(fake, monkeypatch):
+    from verilays.lookback import pull
+
+    monkeypatch.setattr(pull, "VAPI_PAGE", 3)
+    monkeypatch.setattr(pull, "LANGFUSE_MAX_SCAN", 4)
+    fake(page_size=3)
+
+    vapi = backfill("vapi", "--sample", "3")
+    langfuse = backfill("langfuse", "--sample", "all")
+
+    assert "checked the latest 3 calls (the window may hold more)" in vapi
+    assert "checked the latest 6 tool calls (the window may hold more)" in langfuse
+
+
+def test_a_call_that_answers_with_no_body_is_unchecked_and_the_run_carries_on(fake):
+    fake(empty=["call_04"])
+
+    report = backfill("retell")
+
+    assert "call_04  couldn't fetch the call: the answer wasn't a call" in report
+    assert "tc_03a  mismatch" in report
 
 
 class FakeLangfuseClient:

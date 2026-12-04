@@ -163,11 +163,11 @@ A team that would rather not hand over a key can run `verilays pull` themselves 
 holds only the tools the setup checks and only the fields it compares: here no patient names.
 
 ```bash
-uv run verilays pull --from retell --since 2026-12-01 --until 2026-12-10 --setup examples/lookback/setup.yaml --out lean.csv
+uv run verilays pull --from retell --since 2026-12-01 --until 2026-12-10 --setup examples/lookback/setup.yaml --out lean.json
 ```
 
 ```bash
-uv run verilays backfill --actions lean.csv --records examples/lookback/calendar.ics --setup examples/lookback/setup.yaml
+uv run verilays backfill --actions lean.json --records examples/lookback/calendar.ics --setup examples/lookback/setup.yaml
 ```
 
 Same verdicts again.

@@ -53,16 +53,6 @@ def _rows(text):
     return list(csv.DictReader(io.StringIO(text)))
 
 
-def _cell(value):
-    """A cell holding a JSON list or object (a list of guests, say) as that list or object; else as is."""
-    if isinstance(value, str) and value[:1] in "[{":
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
-            pass
-    return value
-
-
 def read_actions(text, tool_column=None, call_id_column=None, time_column=None, agent_column=None,
                  result_column=None, ended_at_column=None):
     reader = csv.DictReader(io.StringIO(text))
@@ -92,7 +82,7 @@ def read_actions(text, tool_column=None, call_id_column=None, time_column=None, 
                 result = None
             if not isinstance(result, dict):
                 result, readable = None, False
-        arguments = {name: _cell(value) for name, value in row.items() if name not in reserved}
+        arguments = {name: value for name, value in row.items() if name not in reserved}
         actions.append(Action(
             call_id=row[mapping["call_id"]],
             time=row[mapping["time"]],

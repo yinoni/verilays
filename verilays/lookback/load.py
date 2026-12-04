@@ -49,7 +49,15 @@ def _platform(data):
 _PLATFORM_READERS = {"retell": read_retell_actions, "vapi": read_vapi_actions, "langfuse": read_langfuse_actions}
 
 
+def _is_lean(data):
+    return isinstance(data, dict) and "verilays_actions" in data
+
+
 def _detect_actions_json(data):
+    if _is_lean(data):
+        # Written by `verilays pull`; imported here so the pure core never loads the HTTP code.
+        from .pull import read_lean_file
+        return read_lean_file(data)
     platform = _platform(data)
     if platform is not None:
         return _PLATFORM_READERS[platform](data)
@@ -102,7 +110,9 @@ def default_source(path):
     if path.suffix.lower() not in (".xlsx", ".xlsm"):
         text = _read_text(path)
         if path.suffix.lower() == ".json" or text.lstrip()[:1] in "[{":
-            platform = _platform(_parse_json(text))
+            data = _parse_json(text)
+            # A file `verilays pull` wrote: its calls are the platform's, stored under its name.
+            platform = data.get("source") if _is_lean(data) else _platform(data)
             if platform is not None:
                 return platform
     return "file-" + hashlib.sha256(path.read_bytes()).hexdigest()[:12]

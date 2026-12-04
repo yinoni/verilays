@@ -10,8 +10,7 @@ Keys come from environment variables:
 Each platform's address can be changed with RETELL_BASE_URL / VAPI_BASE_URL (tests point them at a fake).
 """
 import base64
-import csv
-import io
+import http.client
 import json
 import os
 import re
@@ -59,7 +58,7 @@ class _Http:
                 return json.loads(response.read() or b"null")
         except urllib.error.HTTPError as e:
             raise _HttpError(e.code, e.read().decode("utf-8", "replace")) from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as e:
             raise _HttpError(None, f"couldn't reach {request.full_url.split('?')[0]}: {e}") from e
         except json.JSONDecodeError as e:
             raise _HttpError(None, f"the answer wasn't JSON: {e}") from e
@@ -90,10 +89,11 @@ class Pulled:
 
     def summary(self):
         window = f"{_iso(self.since)} to {_iso(self.until)}"
-        if self.total is not None and self.total > self.taken:
+        if self.total is None:
+            # A sample cut or a platform cap stopped the listing: never say "all" when it may not be.
+            took = f"checked the latest {self.taken} {self.unit} (the window may hold more)"
+        elif self.total > self.taken:
             took = f"checked the latest {self.taken} of {self.total} {self.unit}"
-        elif self.total is None and self.sample and self.taken >= self.sample:
-            took = f"checked the latest {self.taken} {self.unit} (there may be more: --sample all for every one)"
         else:
             took = f"checked all {self.taken} {self.unit}"
         failed = sum(1 for action in self.actions if action.fetch_error)
@@ -184,7 +184,7 @@ def _pull_retell(http, since, until, agents, sample):
         call_id = call.get("call_id")
         try:
             full = http.get(f"{base}/v2/get-call/{urllib.parse.quote(str(call_id), safe='')}")
-            actions += read_retell_actions(full)
+            actions += _read_call(read_retell_actions, full)
         except _HttpError as e:
             started = call.get("start_timestamp")
             time = _iso(datetime.fromtimestamp(started / 1000, tz=timezone.utc)) if started else ""
@@ -192,29 +192,66 @@ def _pull_retell(http, since, until, agents, sample):
     return actions, len(listed), total
 
 
+VAPI_PAGE = 1000
+
+
+def _list_vapi(http, base, since, until, agent, sample):
+    """One assistant's calls in the window, newest first, page by page: each next page ends where the
+    last one's oldest call started. Returns (calls, complete): complete when the list reached the window's
+    start, so their count is the window's total.
+    """
+    calls, seen, before = [], set(), _iso(until)
+    while True:
+        params = {"createdAtGe": _iso(since), "createdAtLt": before, "limit": VAPI_PAGE}
+        if agent:
+            params["assistantId"] = agent
+        page = http.get(f"{base}/call", params) or []
+        new = [call for call in page if call.get("id") not in seen]
+        seen.update(call.get("id") for call in new)
+        calls += new
+        if len(page) < VAPI_PAGE:
+            return calls, True
+        if sample and len(calls) >= sample:
+            return calls, False
+        oldest = min((call.get("createdAt") or "" for call in page), default="")
+        if not new or not oldest or oldest >= before:
+            # A whole page of calls created at one instant: can't page past it without skipping some.
+            return calls, False
+        before = oldest
+
+
 def _pull_vapi(http, since, until, agents, sample):
     base = os.environ.get("VAPI_BASE_URL", "https://api.vapi.ai").rstrip("/")
-    window = {"createdAtGe": _iso(since), "createdAtLt": _iso(until), "limit": 1000}
-    listed = []
+    listed, complete = [], True
     try:
         for agent in agents or [None]:
-            params = {**window, **({"assistantId": agent} if agent else {})}
-            listed += http.get(f"{base}/call", params) or []
+            calls, done = _list_vapi(http, base, since, until, agent, sample)
+            listed += calls
+            complete = complete and done
     except _HttpError as e:
         raise _listing_failed("Vapi", e) from e
     listed.sort(key=lambda call: call.get("createdAt") or "", reverse=True)
-    # The list holds at most 1000 per assistant; more than that, and the total is at least what we saw.
-    total = len(listed) if len(listed) < 1000 * len(agents or [None]) else None
+    total = len(listed) if complete else None
     taken = listed[:sample] if sample else listed
 
     actions = []
     for call in taken:
         try:
             full = http.get(f"{base}/call/{urllib.parse.quote(str(call.get('id')), safe='')}")
-            actions += read_vapi_actions(full)
+            actions += _read_call(read_vapi_actions, full)
         except _HttpError as e:
             actions.append(_not_fetched(call.get("id"), call.get("assistantId"), call.get("createdAt"), e))
     return actions, len(taken), total
+
+
+def _read_call(reader, call):
+    """One fetched call as actions; an answer that isn't a call is that call's fetch error, not the run's."""
+    if not isinstance(call, dict):
+        raise _HttpError(None, f"the answer wasn't a call (got {type(call).__name__})")
+    try:
+        return reader(call)
+    except (AttributeError, KeyError, TypeError, ValueError) as e:
+        raise _HttpError(None, f"couldn't read the call: {e!r}") from e
 
 
 def _langfuse_base():
@@ -224,17 +261,17 @@ def _langfuse_base():
 
 def _pull_langfuse(http, since, until, tools, sample):
     base = _langfuse_base()
-    window = {"fromStartTime": _iso(since), "toStartTime": _iso(until), "fields": "core,basic,io"}
-    kept, scanned = [], 0
-    complete = True
+    window = {"fromStartTime": _iso(since), "toStartTime": _iso(until), "fields": "core,basic,io",
+              "type": "TOOL", "limit": min(sample or 1000, 1000)}
+    kept, total = [], 0
     try:
         for name in tools or [None]:
-            # One tool: its own latest N. No tools named: every TOOL observation, the latest N of each name.
-            params = {**window, "limit": min(sample or 1000, 1000)}
-            params.update({"name": name} if name else {"type": "TOOL"})
-            per_name, cursor = {}, None
+            # One tool: its own latest N. No tools named: every tool call, the latest N of each name.
+            params = {**window, **({"name": name} if name else {})}
+            per_name, cursor, scanned = {}, None, 0
             while True:
-                page = http.get(f"{base}/api/public/v2/observations", {**params, **({"cursor": cursor} if cursor else {})})
+                page = http.get(f"{base}/api/public/v2/observations",
+                                {**params, **({"cursor": cursor} if cursor else {})})
                 for observation in page.get("data") or []:
                     scanned += 1
                     count = per_name.get(observation.get("name"), 0)
@@ -244,15 +281,15 @@ def _pull_langfuse(http, since, until, tools, sample):
                 cursor = (page.get("meta") or {}).get("cursor")
                 if not cursor:
                     break
-                if name and sample and per_name.get(name, 0) >= sample:
-                    complete = False
+                if (name and sample and per_name.get(name, 0) >= sample) or scanned >= LANGFUSE_MAX_SCAN:
+                    # Stopped before the end of the list: the window's total isn't known.
+                    total = None
                     break
-                if scanned >= LANGFUSE_MAX_SCAN:
-                    complete = False
-                    break
+            if total is not None:
+                total += scanned
     except _HttpError as e:
         raise _listing_failed("Langfuse", e) from e
-    return read_langfuse_actions(kept), len(kept), scanned if complete else None
+    return read_langfuse_actions(kept), len(kept), total
 
 
 def pull(platform, since, until=None, agents=(), tools=(), sample=DEFAULT_SAMPLE, limiter=None):
@@ -285,44 +322,50 @@ def pull(platform, since, until=None, agents=(), tools=(), sample=DEFAULT_SAMPLE
     return Pulled(platform, actions, since, until, taken, total, unit, sample)
 
 
-def lean_csv(actions, setups):
-    """An actions CSV with only the tools the setup checks and only the fields it compares: what a team
-    can send instead of a key. `verilays backfill --actions` reads it back.
+LEAN_FORMAT = "verilays_actions"
+
+
+def lean_file(pulled, setups):
+    """A Verilays actions file with only the tools the setup checks and only the fields it compares (and
+    the field that finds the record): what a team can send instead of a key. JSON, so values keep their
+    type. `verilays backfill --actions` reads it back. Returns (text, tool calls written).
     """
-    rows, argument_names = [], set()
-    for action in actions:
+    rows = []
+    for action in pulled.actions:
         setup = setups.get(action.tool)
         if setup is None or action.fetch_error:
             continue
         names = set(setup.fields_to_compare.values())
-        result = None
-        if action.result is not None:
-            result = {}
-        if setup.lookup_field:
-            [(_, name)] = setup.lookup_field.items()
-            if action.result is not None and name in action.result:
-                result = {name: action.result[name]}
-            else:
-                names.add(name)
-        arguments = {name: action.arguments[name] for name in names if name in action.arguments}
-        argument_names.update(arguments)
+        lookup = next(iter(setup.lookup_field.values())) if setup.lookup_field else None
+        if lookup is not None:
+            names.add(lookup)
+        row = {"call_id": action.call_id, "time": action.time, "ended_at": action.ended_at,
+               "agent": action.agent, "tool": action.tool, "trace_id": action.trace_id,
+               "arguments": {name: action.arguments[name] for name in sorted(names) if name in action.arguments}}
         if not action.result_readable:
-            result_text = "(unreadable)"
-        else:
-            result_text = "" if result is None else json.dumps(result)
-        rows.append({"call_id": action.call_id, "time": action.time, "ended_at": action.ended_at or "",
-                     "agent": action.agent, "tool": action.tool, "result": result_text,
-                     **{name: _cell(value) for name, value in arguments.items()}})
-    columns = ["call_id", "time", "ended_at", "agent", "tool", "result", *sorted(argument_names)]
-    out = io.StringIO()
-    writer = csv.DictWriter(out, fieldnames=columns, restval="", lineterminator="\n")
-    writer.writeheader()
-    writer.writerows(rows)
-    return out.getvalue(), len(rows)
+            row["result_unreadable"] = True
+        elif action.result is not None:
+            # Only the id the record is found by; an empty answer still says the tool answered.
+            row["result"] = {lookup: action.result[lookup]} if lookup in action.result else {}
+        rows.append(row)
+    lines = ",\n".join("    " + json.dumps(row, ensure_ascii=False) for row in rows)
+    text = (f'{{"{LEAN_FORMAT}": 1, "source": {json.dumps(pulled.platform)}, '
+            f'"pulled": {json.dumps(pulled.summary())},\n  "actions": [\n{lines}\n  ]}}\n')
+    return text, len(rows)
 
 
-def _cell(value):
-    return json.dumps(value) if isinstance(value, (dict, list)) else ("" if value is None else value)
+def read_lean_file(data):
+    """The actions of a file lean_file wrote."""
+    actions = []
+    for row in data.get("actions") or []:
+        result = row.get("result")
+        actions.append(Action(
+            call_id=str(row["call_id"]), time=str(row.get("time") or ""), agent=str(row.get("agent") or ""),
+            tool=str(row["tool"]), arguments=dict(row.get("arguments") or {}),
+            result=result if isinstance(result, dict) else None,
+            result_readable=not row.get("result_unreadable"),
+            trace_id=str(row.get("trace_id") or ""), ended_at=row.get("ended_at") or None))
+    return actions
 
 
 def send_langfuse_scores(verdicts):
