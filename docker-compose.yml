@@ -36,6 +36,14 @@ services:
       postgres: {condition: service_healthy}
       postgres-main: {condition: service_healthy}
 
+  # docker compose run --build --rm lookback-demo  (no database: the clinic's calls against its calendar)
+  lookback-demo:
+    build: .
+    profiles: [demo]
+    command: >-
+      verilays backfill --actions examples/lookback/calls.json --records examples/lookback/calendar.ics
+      --setup examples/lookback/setup.yaml
+
   verilays-worker:
     build: .
     command: verilays worker --every 10

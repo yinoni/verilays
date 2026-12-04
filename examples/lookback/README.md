@@ -12,6 +12,9 @@ wrong on purpose, and you can check that `verilays backfill` finds exactly those
 
 Verilays only reads these files. It never calls the agent's tools or changes the calendar.
 
+No install? The [try-it page](https://yinoni.github.io/verilays/) runs the same files in your browser with
+"Try with example files". Built locally: `python web/build.py`, then `python -m http.server -d web/dist`.
+
 ## What happened that week
 
 | Tool call | Patient | What really happened | The report should say |

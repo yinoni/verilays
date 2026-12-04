@@ -16,3 +16,7 @@ htmlcov/
 
 .claude/settings.local.json
 .worktrees/
+
+# The try-it page: its build, and Pyodide for the engine test (npm install --prefix web)
+web/dist/
+web/node_modules/
