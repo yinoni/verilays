@@ -1,8 +1,11 @@
 """The look-back check: each past action against the records as they are now. Pure: no I/O."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .normalize import is_after, normalize, parse_time, same
 from .types import FieldDiff, Verdict
+
+# How long after a call (its end, when known) the agent's own write can still be landing.
+WRITE_SETTLES = timedelta(minutes=2)
 
 
 def _answer_value(action, name):
@@ -93,7 +96,14 @@ def _compare(action, setup, record, key, index):
 
     last_changed = record.get(setup.last_changed) if setup.last_changed else None
     # None when the records don't say when they changed, or the value isn't a date-time.
-    changed_after_call = is_after(last_changed, action.time) if last_changed else None
+    # The agent's own write lands after the call's time (a phone call's time is when it started), so a
+    # field only "changed later" when the record changed after the call ended plus a settling margin;
+    # a change inside that window is the agent's write. A create never writes a cancelled status, so
+    # any cancel after the call started is someone's later change.
+    write_settled = action.ended_at or action.time
+    changed_after_call = (is_after(last_changed, write_settled, margin=WRITE_SETTLES)
+                          if last_changed else None)
+    cancelled_after_call = is_after(last_changed, action.time) if last_changed else None
     changed_note = f"(last changed {last_changed})" if last_changed else ""
     cancelled = (setup.status_column is not None
                  and same(record.get(setup.status_column), setup.cancelled_value)[0]
@@ -102,10 +112,10 @@ def _compare(action, setup, record, key, index):
     # Cancelled after the call: someone else's change. With no usable time we can't tell when, so it
     # isn't counted against the agent either. Only a cancel proven before the call is a mismatch
     # (shown even if status wasn't in fields_to_compare).
-    if cancelled and changed_after_call is True:
+    if cancelled and cancelled_after_call is True:
         return Verdict(action, "ambiguous", "cancelled later", key=key, notes=[changed_note, *notes],
                        record_index=index)
-    if cancelled and changed_after_call is None:
+    if cancelled and cancelled_after_call is None:
         return Verdict(action, "ambiguous", "cancelled (we can't tell when)", key=key, notes=notes,
                        record_index=index)
     if cancelled and not any(d.column == setup.status_column for d in diff):

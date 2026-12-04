@@ -1,0 +1,5 @@
+tools:
+  create_booking:
+    lookup_field: {id: booking_id}
+    fields_to_compare: [start_time, email]
+    last_changed: updated_at

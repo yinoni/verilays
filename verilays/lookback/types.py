@@ -13,6 +13,8 @@ class Action:
     result: dict | None = None
     # False when the answer was there but couldn't be read as a JSON object.
     result_readable: bool = True
+    # When the call ended, if the export says (a phone call's end): the agent's own write lands before it.
+    ended_at: str | None = None
 
 
 @dataclass(frozen=True)

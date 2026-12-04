@@ -2,7 +2,7 @@
 "dana@x.com", "4" and 4.0, "10:00" and "10:00:00", and one instant written in two timezones.
 """
 import re
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
 _NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)")
@@ -71,13 +71,13 @@ def _comparable(a, b):
     return a.replace(tzinfo=None), b.replace(tzinfo=None), WALL_CLOCK_ONE_SIDE
 
 
-def is_after(a, b):
-    """Whether time a is after time b; None when either isn't a date-time."""
+def is_after(a, b, margin=timedelta(0)):
+    """Whether time a is after time b plus margin; None when either isn't a date-time."""
     a, b = parse_time(a), parse_time(b)
     if a is None or b is None:
         return None
     a, b, _ = _comparable(a, b)
-    return a > b
+    return a > b + margin
 
 
 def same(expected, got):
