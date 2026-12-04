@@ -222,7 +222,7 @@ def test_calendar_text_is_unescaped_and_a_guest_name_may_hold_a_colon(tmp_path):
     ics = tmp_path / "cal.ics"
     ics.write_text("\r\n".join([
         "BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:x1@google.com", "DTSTART:20261103T100000Z",
-        "SUMMARY:Cut\\, wash\; blow-dry",
+        r"SUMMARY:Cut\, wash\; blow-dry",
         'ATTENDEE;CN="Cohen: Dana";ROLE=REQ-PARTICIPANT:mailto:dana@example.com',
         "STATUS:CONFIRMED", "END:VEVENT", "END:VCALENDAR", ""]))
 
