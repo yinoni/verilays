@@ -81,8 +81,26 @@ def test_changed_after_the_call_is_ambiguous_and_not_counted_against_the_agent()
     assert ("call-1  changed later  start_time: expected 2026-11-03T10:00:00Z, got 2026-11-03T11:00:00Z"
             "  (last changed 2026-11-05T08:00:00Z)") in report
     assert "call-2  mismatch  start_time: expected 2026-11-03T12:00:00Z, got 2026-11-03T13:00:00Z" in report
-    assert counts(report, "receptionist") == [0, 1, 0, 1, 0]
-    assert "1 of 1 checked calls need attention (100%)" in report
+    assert counts(report, "receptionist") == [0, 2, 0, 1, 0]
+    assert "2 of 2 checked calls need attention (100%)" in report
+
+
+def test_the_agents_own_write_just_after_the_call_is_not_a_later_change():
+    report = backfill("changed_later")
+
+    # call-3's record was last changed 4 seconds after the call: that's the agent writing it, wrong.
+    assert "call-3  mismatch  start_time: expected 2026-11-03T14:00:00Z, got 2026-11-03T15:00:00Z" in report
+
+
+def test_a_change_counts_as_later_only_after_the_call_ended():
+    report = backfill("changed_after_a_long_call")
+
+    # Both calls ran 10:00-10:09. call-1's record changed during the call (the agent's write): mismatch.
+    # call-2's changed at 10:30, after the call: someone else.
+    assert "call-1  mismatch  start_time" in report
+    assert "call-2  changed later" in report
+    # ended_at is the call's end, not one of the tool's arguments.
+    assert "ended_at" not in report
 
 
 def test_cancelled_after_the_call_is_ambiguous_and_not_counted_against_the_agent():

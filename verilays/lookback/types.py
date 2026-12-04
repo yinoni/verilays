@@ -15,6 +15,8 @@ class Action:
     result_readable: bool = True
     # The platform's call or trace id (Retell call_id, Vapi call id, Langfuse trace id).
     trace_id: str = ""
+    # When the call ended, if the export says (a phone call's end): the agent's own write lands before it.
+    ended_at: str | None = None
 
 
 @dataclass(frozen=True)

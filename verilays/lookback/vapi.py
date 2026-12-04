@@ -36,7 +36,8 @@ def read_vapi_actions(data):
     actions = []
     for call in calls:
         agent = str(call.get("assistantId") or call.get("assistant_id") or "")
-        time = str(call.get("createdAt") or call.get("created_at") or "")
+        time = str(call.get("startedAt") or call.get("createdAt") or call.get("created_at") or "")
+        ended_at = call.get("endedAt") or call.get("ended_at") or None
         pending = {}
         for message in call.get("messages") or []:
             role = message.get("role")
@@ -65,6 +66,7 @@ def read_vapi_actions(data):
                     result=result,
                     result_readable=readable,
                     trace_id=str(call.get("id") or ""),
+                ended_at=ended_at,
                 ))
         # Invocations with no result yet still become actions (empty result).
         for tid, info in pending.items():
@@ -77,5 +79,6 @@ def read_vapi_actions(data):
                 result=None,
                 result_readable=True,
                 trace_id=str(call.get("id") or ""),
+                ended_at=ended_at,
             ))
     return actions
