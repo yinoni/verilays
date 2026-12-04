@@ -216,3 +216,17 @@ def test_a_retell_call_gives_its_end_so_the_agents_writes_during_it_arent_later_
 
     assert action.time == "2025-12-03T11:00:00Z"
     assert action.ended_at == "2025-12-03T11:09:00Z"
+
+
+def test_calendar_text_is_unescaped_and_a_guest_name_may_hold_a_colon(tmp_path):
+    ics = tmp_path / "cal.ics"
+    ics.write_text("\r\n".join([
+        "BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:x1@google.com", "DTSTART:20261103T100000Z",
+        "SUMMARY:Cut\\, wash\; blow-dry",
+        'ATTENDEE;CN="Cohen: Dana";ROLE=REQ-PARTICIPANT:mailto:dana@example.com',
+        "STATUS:CONFIRMED", "END:VEVENT", "END:VCALENDAR", ""]))
+
+    [event] = load_records(ics)
+
+    assert event["title"] == "Cut, wash; blow-dry"
+    assert event["attendee_emails"] == ["dana@example.com"]
