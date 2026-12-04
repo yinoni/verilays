@@ -1,0 +1,2 @@
+call_id,time,agent,tool,result,booking_id,status
+call-1,2026-11-02T10:00:00Z,receptionist,cancel_booking,"{""ok"": true}",7,cancelled

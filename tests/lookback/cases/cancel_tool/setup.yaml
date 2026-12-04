@@ -1,0 +1,7 @@
+tools:
+  cancel_booking:
+    lookup_field: {id: booking_id}
+    fields_to_compare: [status]
+    last_changed: updated_at
+    status_column: status
+    cancelled_value: cancelled

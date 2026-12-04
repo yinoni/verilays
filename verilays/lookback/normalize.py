@@ -2,7 +2,7 @@
 "dana@x.com", "4" and 4.0, "10:00" and "10:00:00", and one instant written in two timezones.
 """
 import re
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
 _NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)")
@@ -47,8 +47,14 @@ def normalize(value):
         return value
     if isinstance(value, (int, float)):
         return Decimal(str(value))
-    if not isinstance(value, str):
+    if isinstance(value, (datetime, time, Decimal)):
         return value
+    if isinstance(value, date):
+        # A database date column: compared as the text "2026-11-03", the way a call sends it.
+        return value.isoformat()
+    if not isinstance(value, str):
+        # A uuid, or another database type: compared by its text, the way a call sends it.
+        value = str(value)
     value = value.strip()
     if not value:
         return None
@@ -60,6 +66,15 @@ def normalize(value):
     if _EMAIL.fullmatch(value):
         return value.lower()
     return parse_time(value) or _time_of_day(value) or value
+
+
+LEADING_ZERO_LOST = "compared as numbers: one side has a leading zero the other lost (a spreadsheet drops it)"
+
+
+def _lost_leading_zero(text, number):
+    """"0501234567" and 501234567: one phone number, after a spreadsheet dropped the zero."""
+    return (isinstance(text, str) and isinstance(number, Decimal) and _LEADING_ZERO.match(text) is not None
+            and text.lstrip("+-").isdigit() and Decimal(text) == number)
 
 
 def _comparable(a, b):
@@ -94,6 +109,8 @@ def same(expected, got):
     if isinstance(got, (list, tuple)) and isinstance(expected, (list, tuple)):
         return sorted(map(str, map(normalize, expected))) == sorted(map(str, map(normalize, got))), None
     expected, got = normalize(expected), normalize(got)
+    if _lost_leading_zero(expected, got) or _lost_leading_zero(got, expected):
+        return True, LEADING_ZERO_LOST
     if isinstance(expected, datetime) and isinstance(got, datetime):
         expected, got, note = _comparable(expected, got)
         return expected == got, note

@@ -48,8 +48,20 @@ def check_action(action, setup, records):
 
 
 def _identity(key):
-    """The record's identity from the lookup that found it: normalised, so 7 and "7" are one record."""
-    return tuple(sorted((column, str(normalize(value))) for column, value in key.items()))
+    """The record's identity from the lookup that found it: normalised, so 7 and "7" are one record,
+    and one instant written in two timezones is one time.
+    """
+    def text(value):
+        value = normalize(value)
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            value = value.astimezone(timezone.utc)
+        return str(value)
+    return tuple(sorted((column, text(value)) for column, value in key.items()))
+
+
+def _same_status(a, b):
+    """Status values compare without case: a calendar writes CANCELLED, a setup may say cancelled."""
+    return a is not None and b is not None and str(a).strip().casefold() == str(b).strip().casefold()
 
 
 def _record_key(action, setup, key, default):
@@ -87,6 +99,8 @@ def _compare(action, setup, record, key, index):
     for column, expected in _expected_values(action, setup).items():
         got = record.get(column)
         equal, note = same(expected, got)
+        if not equal and column == setup.status_column and _same_status(expected, got):
+            equal, note = True, None
         if note:
             notes.append(f"{column} {note}")
         if equal:
@@ -105,9 +119,11 @@ def _compare(action, setup, record, key, index):
                           if last_changed else None)
     cancelled_after_call = is_after(last_changed, action.time) if last_changed else None
     changed_note = f"(last changed {last_changed})" if last_changed else ""
+    # A cancel tool that set the status to cancelled did its job: only an unexpected cancel counts.
+    expected_status = _expected_values(action, setup).get(setup.status_column) if setup.status_column else None
     cancelled = (setup.status_column is not None
-                 and same(record.get(setup.status_column), setup.cancelled_value)[0]
-                 and not same(setup.expected.get(setup.status_column), setup.cancelled_value)[0])
+                 and _same_status(record.get(setup.status_column), setup.cancelled_value)
+                 and not _same_status(expected_status, setup.cancelled_value))
 
     # Cancelled after the call: someone else's change. With no usable time we can't tell when, so it
     # isn't counted against the agent either. Only a cancel proven before the call is a mismatch
@@ -119,7 +135,6 @@ def _compare(action, setup, record, key, index):
         return Verdict(action, "ambiguous", "cancelled (we can't tell when)", key=key, notes=notes,
                        record_index=index)
     if cancelled and not any(d.column == setup.status_column for d in diff):
-        expected_status = setup.expected.get(setup.status_column)
         diff.append(FieldDiff(setup.status_column, expected_status, record.get(setup.status_column)))
     if diff and changed_after_call is True:
         return Verdict(action, "ambiguous", "changed later", diff=diff, key=key, notes=[changed_note, *notes],

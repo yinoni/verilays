@@ -237,3 +237,16 @@ def test_a_time_that_differs_is_shown_in_the_expected_values_timezone():
 
     # call-3: the agent sent 12:00+02:00 and the record has 12:00Z, i.e. 14:00+02:00.
     assert "call-3  mismatch  start_time: expected 2026-11-03T12:00:00+02:00, got 2026-11-03T14:00:00+02:00" in report
+
+
+def test_a_cancel_tool_that_cancelled_is_verified():
+    report = backfill("cancel_tool")
+
+    # The calendar writes CANCELLED and the setup says cancelled: one status, and it's what the call asked for.
+    assert report.splitlines()[0] == "The checked call passed."
+
+
+def test_two_calls_for_one_time_written_in_two_timezones_are_a_duplicate():
+    report = backfill("duplicate_two_timezones")
+
+    assert "call-2  duplicate  same record as call-1" in report
