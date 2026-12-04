@@ -37,7 +37,7 @@ def test_each_call_gets_its_verdict_and_the_teams_own_metadata_is_kept(fake):
     assert {k: v for k, v in note.items() if k != "verilays"} == OWN
     assert note["verilays"]["status"] == "missing"
     assert note["verilays"]["reason"] == "create_booking tc_04a: not found"
-    assert note["verilays"]["checked_at"].endswith("Z")
+    assert len(note["verilays"]["checked_at"]) == len("2026-12-04T12:00:00Z")
     by_call = {call_id: m["verilays"]["status"] for call_id, m in served.metadata.items()}
     assert by_call == {"call_01": "ambiguous", "call_02": "verified", "call_03": "mismatch", "call_04": "missing",
                        "call_05": "ambiguous", "call_06": "duplicate", "call_07": "verified", "call_08": "verified"}

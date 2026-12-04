@@ -77,7 +77,7 @@ def call_notes(verdicts, checked_at):
         headline = _headline(verdict)
         if headline is not None:
             by_call.setdefault(action.trace_id, []).append(headline)
-    at = checked_at.isoformat().replace("+00:00", "Z")
+    at = checked_at.replace(microsecond=0).isoformat().replace("+00:00", "Z")
     notes = {}
     for call_id, headlines in by_call.items():
         headlines.sort(key=lambda h: h[0])
