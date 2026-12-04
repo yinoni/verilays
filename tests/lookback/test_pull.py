@@ -271,9 +271,29 @@ def test_vapi_pages_back_through_the_window_and_counts_every_call(fake, monkeypa
     report = backfill("vapi", "--sample", "all")
 
     lists = [query for method, path, query in served.requests if path == "/vapi/call"]
-    assert len(lists) == 3  # 3 + 3 + 2
+    assert len(lists) > 2  # paged, 3 at a time
+    fetched = [path for method, path, _ in served.requests if path.startswith("/vapi/call/")]
+    assert len(fetched) == len(set(fetched)) == 8
     assert "checked all 8 calls" in report
     assert "3 of 7 checked calls need attention (43%)." in report
+
+
+def test_vapi_paging_keeps_calls_created_at_the_same_instant_across_a_page_boundary(fake, monkeypatch):
+    from verilays.lookback import pull
+
+    monkeypatch.setattr(pull, "VAPI_PAGE", 3)
+    booking = ("tc_{}", "create_booking", {"start_time": "2026-12-09T10:00:00Z"}, {"event_id": "e{}"})
+    calls = [retell_call(f"c{n}", DEC_8 + ms, tuple(part.format(n) if isinstance(part, str) else part
+                                                     for part in booking))
+             for n, ms in enumerate([5000, 4000, 3000, 3000, 1000])]
+    served = fake(calls=calls, page_size=3)
+
+    result = run("backfill", "--from", "vapi", *WINDOW, "--sample", "all", "--rate", "1000", *CHECK)
+
+    fetched = sorted(path.rsplit("/", 1)[1] for method, path, _ in served.requests
+                     if path.startswith("/vapi/call/"))
+    assert fetched == ["c0", "c1", "c2", "c3", "c4"]
+    assert "checked all 5 calls" in result.output
 
 
 def test_when_a_list_stops_early_the_report_never_says_all(fake, monkeypatch):

@@ -196,13 +196,15 @@ VAPI_PAGE = 1000
 
 
 def _list_vapi(http, base, since, until, agent, sample):
-    """One assistant's calls in the window, newest first, page by page: each next page ends where the
-    last one's oldest call started. Returns (calls, complete): complete when the list reached the window's
+    """One assistant's calls in the window, newest first, page by page: each next page goes back from the
+    last one's oldest call, that instant included (calls created in the same millisecond may not all have
+    fit), and repeats are dropped. Returns (calls, complete): complete when the list reached the window's
     start, so their count is the window's total.
     """
-    calls, seen, before = [], set(), _iso(until)
+    calls, seen = [], set()
+    end = {"createdAtLt": _iso(until)}
     while True:
-        params = {"createdAtGe": _iso(since), "createdAtLt": before, "limit": VAPI_PAGE}
+        params = {"createdAtGe": _iso(since), **end, "limit": VAPI_PAGE}
         if agent:
             params["assistantId"] = agent
         page = http.get(f"{base}/call", params) or []
@@ -214,10 +216,10 @@ def _list_vapi(http, base, since, until, agent, sample):
         if sample and len(calls) >= sample:
             return calls, False
         oldest = min((call.get("createdAt") or "" for call in page), default="")
-        if not new or not oldest or oldest >= before:
+        if not new or not oldest:
             # A whole page of calls created at one instant: can't page past it without skipping some.
             return calls, False
-        before = oldest
+        end = {"createdAtLe": oldest}
 
 
 def _pull_vapi(http, since, until, agents, sample):

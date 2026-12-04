@@ -86,6 +86,8 @@ class Platforms:
     def vapi_list(self, query):
         low = _ms(query["createdAtGe"]) if "createdAtGe" in query else 0
         high = _ms(query["createdAtLt"]) if "createdAtLt" in query else 2**62
+        if "createdAtLe" in query:
+            high = _ms(query["createdAtLe"]) + 1
         agent = query.get("assistantId")
         found = [as_vapi(c) for c in self.calls if low <= c["start_timestamp"] < high
                  and (agent is None or c["agent_id"] == agent)]
