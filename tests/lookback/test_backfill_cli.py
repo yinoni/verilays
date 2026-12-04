@@ -14,11 +14,11 @@ from verilays.platforms import describe
 CASES = Path(__file__).parent / "cases"
 
 
-def backfill(case):
+def backfill(case, setup="setup.yaml"):
     folder = CASES / case
     result = CliRunner().invoke(main, ["backfill", "--actions", str(folder / "actions.csv"),
                                        "--records", str(folder / "records.csv"),
-                                       "--setup", str(folder / "setup.yaml")])
+                                       "--setup", str(folder / setup)])
     assert result.exit_code == 0, result.output
     return result.output
 
@@ -89,19 +89,25 @@ def test_cancelled_after_the_call_is_ambiguous_and_not_counted_against_the_agent
     report = backfill("cancelled_later")
 
     assert "call-1  cancelled later  (last changed 2026-11-04T08:00:00Z)" in report
+    # call-2 was cancelled before the call, so the agent wrote a cancelled booking.
     assert "call-2  mismatch  status: expected confirmed, got cancelled" in report
-    # call-3 is cancelled with no usable last_changed: mismatch, not ambiguous.
-    assert "call-3  mismatch  status: expected confirmed, got cancelled" in report
-    assert "call-3  cancelled later" not in report
-    assert counts(report, "receptionist") == [0, 2, 0, 1, 0]
+    assert counts(report, "receptionist") == [0, 1, 0, 2, 0]
+
+
+def test_a_cancel_we_cant_date_is_not_blamed_on_the_agent():
+    report = backfill("cancelled_later")
+
+    # call-3's record is cancelled with no last-changed time: it may have been cancelled after the call.
+    assert "call-3  cancelled (we can't tell when)" in report
+    assert "call-3  mismatch" not in report
+    assert "1 of 1 checked calls need attention (100%)." in report
 
 
 def test_no_id_in_the_answer_is_unchecked_not_verified():
     report = backfill("unchecked_no_id")
 
     assert "Couldn't check\ncall-1  no id in the answer (booking_id)" in report
-    assert "call-2  the setup has no check for send_sms" in report
-    assert counts(report, "receptionist") == [0, 0, 0, 0, 2]
+    assert counts(report, "receptionist") == [0, 0, 0, 0, 1]
     assert "No call could be checked." in report
 
 
@@ -123,9 +129,52 @@ def test_two_calls_that_resolve_to_the_same_record_are_a_duplicate():
     report = backfill("duplicate")
 
     assert "call-2  duplicate  same record as call-1 (id=7)" in report
-    # Another tool on the same record is still a duplicate — any two actions, not same-tool only.
-    assert "call-3  duplicate  same record as call-1 (id=7)" in report
-    assert "2 of 3 checked calls need attention (67%)" in report
+    # An update of the booking a create made is the normal flow, not a duplicate.
+    assert "call-3  duplicate" not in report
+    assert "1 of 3 checked calls need attention (33%)" in report
+
+
+def test_updates_and_cancels_of_one_booking_are_not_duplicates():
+    report = backfill("reschedule_same_record")
+
+    # call-2 and call-3 reschedule booking 7 (its id is their argument); call-4 cancels it.
+    for call in ("call-2", "call-3", "call-4"):
+        assert f"{call}  duplicate" not in report
+    # call-5 creates a booking the answer says is 7 again: a second create of one record, "7" and 7 alike.
+    assert "call-5  duplicate  same record as call-1 (id=7)" in report
+
+
+def test_the_setup_can_say_a_tool_makes_one_record_per_call():
+    report = backfill("reschedule_same_record", setup="setup_forced.yaml")
+
+    assert "call-3  duplicate  same record as call-2 (id=7)" in report
+    # Still never across tools: a reschedule isn't a duplicate of the create.
+    assert "call-2  duplicate" not in report
+
+
+def test_a_duplicate_counts_toward_the_rate_whatever_its_status():
+    report = backfill("duplicate_changed_later")
+
+    # Both calls' record changed after them (ambiguous); call-2 is still a second create of it.
+    assert "call-2  duplicate  same record as call-1 (id=7)" in report
+    assert "1 of 1 checked calls need attention (100%)." in report
+
+
+def test_tools_without_a_check_are_listed_once_and_left_out_of_the_counts():
+    report = backfill("read_only_tools")
+
+    assert "Not checked (no setup for these tools): check_availability \u00d73, get_slots \u00d71" in report
+    assert "Couldn't check" not in report
+    assert counts(report, "receptionist") == [1, 0, 0, 0, 0]
+    assert report.splitlines()[0] == "The checked call passed."
+    assert "No misses in 1 calls" in report
+
+
+def test_printed_values_are_trimmed():
+    report = backfill("read_only_tools")
+
+    # The record's email is "Dana@Example.com " with a trailing space.
+    assert "call-4  id=1  start_time=2026-11-03T10:00:00Z  email=Dana@Example.com\n" in report
 
 
 def test_without_an_id_the_record_is_found_by_the_compared_fields_together():
@@ -157,7 +206,7 @@ def test_values_are_compared_after_light_normalisation():
 
 
 def test_the_ambiguous_sentence_covers_any_change_after_the_agents_write():
-    assert describe("ambiguous", {}) == "Ambiguous: someone else changed it after the agent's write"
+    assert describe("ambiguous", {}) == "Ambiguous: the record changed after the agent's write (someone else changed it, or it changed after it was verified)"
 
 
 def test_mismatch_shows_the_column_the_expected_and_the_observed_value():

@@ -1,0 +1,6 @@
+call_id,time,agent,tool,result,start_time,email
+call-1,2026-11-02T10:00:00Z,receptionist,check_availability,"{""slots"": 3}",2026-11-03T10:00:00Z,
+call-2,2026-11-02T10:01:00Z,receptionist,check_availability,"{""slots"": 3}",2026-11-03T11:00:00Z,
+call-3,2026-11-02T10:02:00Z,receptionist,get_slots,"{""slots"": 2}",,
+call-4,2026-11-02T10:03:00Z,receptionist,create_booking,"{""booking_id"": 1}",2026-11-03T10:00:00Z,dana@example.com
+call-5,2026-11-02T10:04:00Z,receptionist,check_availability,"{""slots"": 1}",2026-11-03T12:00:00Z,

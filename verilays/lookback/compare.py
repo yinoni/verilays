@@ -38,7 +38,20 @@ def check_action(action, setup, records):
     if len(found) > 1:
         return Verdict(action, "unchecked", f"more than one record matched {column}={value}", key=key)
     [index] = found
-    return _compare(action, setup, records[index], key, index)
+    verdict = _compare(action, setup, records[index], key, index)
+    id_from_answer_only = normalize(action.arguments.get(name)) is None
+    verdict.record_key = _record_key(action, setup, key, default=id_from_answer_only)
+    return verdict
+
+
+def _identity(key):
+    """The record's identity from the lookup that found it: normalised, so 7 and "7" are one record."""
+    return tuple(sorted((column, str(normalize(value))) for column, value in key.items()))
+
+
+def _record_key(action, setup, key, default):
+    makes_own_record = default if setup.one_record_per_call is None else setup.one_record_per_call
+    return (action.tool, _identity(key)) if makes_own_record else None
 
 
 def _check_by_fields(action, setup, records):
@@ -55,6 +68,7 @@ def _check_by_fields(action, setup, records):
     [index] = found
     verdict = _compare(action, setup, records[index], key, index)
     verdict.found_by_fields = True
+    verdict.record_key = _record_key(action, setup, key, default=True)
     return verdict
 
 
@@ -85,10 +99,14 @@ def _compare(action, setup, record, key, index):
                  and same(record.get(setup.status_column), setup.cancelled_value)[0]
                  and not same(setup.expected.get(setup.status_column), setup.cancelled_value)[0])
 
-    # Cancelled later only when we know the cancel happened after the call. Without that proof,
-    # the cancelled status is a mismatch (shown even if status wasn't in fields_to_compare).
+    # Cancelled after the call: someone else's change. With no usable time we can't tell when, so it
+    # isn't counted against the agent either. Only a cancel proven before the call is a mismatch
+    # (shown even if status wasn't in fields_to_compare).
     if cancelled and changed_after_call is True:
         return Verdict(action, "ambiguous", "cancelled later", key=key, notes=[changed_note, *notes],
+                       record_index=index)
+    if cancelled and changed_after_call is None:
+        return Verdict(action, "ambiguous", "cancelled (we can't tell when)", key=key, notes=notes,
                        record_index=index)
     if cancelled and not any(d.column == setup.status_column for d in diff):
         expected_status = setup.expected.get(setup.status_column)
@@ -112,16 +130,18 @@ def time_order(action):
 
 
 def _mark_duplicates(verdicts):
-    """A later call that resolves to a record an earlier call already resolved to is its duplicate."""
+    """A later call of a tool that makes one record per call, resolving to a record an earlier call of
+    the same tool already resolved to, is its duplicate. Keyed on the record's identity, not its
+    position, so it works the same for a records file and for live lookups.
+    """
     first = {}
     for verdict in sorted(verdicts, key=lambda v: time_order(v.action)):
-        if verdict.record_index is None:
+        if verdict.record_key is None:
             continue
-        slot = verdict.record_index
-        if slot in first:
-            verdict.duplicate_of = first[slot].action.call_id
+        if verdict.record_key in first:
+            verdict.duplicate_of = first[verdict.record_key].action.call_id
         else:
-            first[slot] = verdict
+            first[verdict.record_key] = verdict
 
 
 def run_lookback(actions, records, setups):
@@ -130,7 +150,8 @@ def run_lookback(actions, records, setups):
     for action in actions:
         setup = setups.get(action.tool)
         if setup is None:
-            verdicts.append(Verdict(action, "unchecked", f"the setup has no check for {action.tool}"))
+            verdicts.append(Verdict(action, "unchecked", f"the setup has no check for {action.tool}",
+                                    no_setup=True))
         else:
             verdicts.append(check_action(action, setup, records))
     _mark_duplicates(verdicts)
