@@ -72,15 +72,90 @@ def test_excel_planted_mismatch_matches_generic_csv_verdict():
                       FORMATS / "excel" / "mismatch_records.xlsx")
 
 
-def test_google_calendar_ics_records_reader():
-    records = load_records(FORMATS / "calendar" / "events.ics")
-    assert len(records) == 1
-    r = records[0]
-    assert r["id"] == "evt7"
-    assert "2026-11-03" in r["start"]
-    assert "dana@example.com" in r["attendee_emails"]
-    assert r["status"] == "CONFIRMED"
-    assert r["last_modified"]
+def _backfill(actions, records, setup=None):
+    args = ["backfill", "--actions", str(actions), "--records", str(records)]
+    if setup is not None:
+        args += ["--setup", str(setup)]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+CALENDAR = FORMATS / "calendar"
+
+
+def test_a_google_calendar_event_id_is_the_uid_without_googles_suffix():
+    records = load_records(CALENDAR / "clinic.ics")
+
+    assert [r["id"] for r in records] == ["abc123", "def456"]
+    assert records[0]["uid"] == "abc123@google.com"
+
+
+def test_a_calendar_time_with_a_tzid_is_read_in_that_zone():
+    [dana, _] = load_records(CALENDAR / "clinic.ics")
+
+    # DTSTART;TZID=Asia/Jerusalem:20261202T100000 is 08:00 UTC.
+    assert dana["start"] == "2026-12-02T10:00:00+02:00"
+
+
+def test_every_guest_of_an_event_is_read_including_folded_lines():
+    [dana, omer] = load_records(CALENDAR / "clinic.ics")
+
+    assert dana["attendee_emails"] == ["clinic@sunrise.com", "dana@example.com"]
+    assert omer["status"] == "CANCELLED"
+
+
+def test_a_google_calendar_export_checks_end_to_end():
+    report = _backfill(CALENDAR / "clinic_actions.csv", CALENDAR / "clinic.ics", CALENDAR / "clinic_setup.yaml")
+
+    # c1: the agent's UTC time is the event's Jerusalem time, and the patient is one of two guests.
+    assert "c1  id=abc123  start=2026-12-02T10:00:00+02:00  attendee_emails=clinic@sunrise.com, dana@example.com" in report
+    assert "c2  cancelled later" in report
+    assert "c3  missing  not found" in report
+    assert "1 of 2 checked calls need attention (50%)." in report
+
+
+def test_the_setup_guess_finds_google_event_ids():
+    output = _backfill(CALENDAR / "clinic_actions.csv", CALENDAR / "clinic.ics")
+
+    assert "couldn't find" not in output
+    assert "id: event_id" in output
+    assert "attendee_emails: email" in output
+    assert "cancelled_value: CANCELLED" in output
+
+
+def test_the_draft_setup_can_be_used_as_it_is():
+    # A status column with no cancelled rows: the draft must not name it without its cancelled value.
+    folder = CASES / "status_without_cancels"
+    output = _backfill(folder / "actions.csv", folder / "records.csv")
+    draft = output.split("Draft setup")[1].split("Pass --setup")[0]
+    yaml_text = "\n".join(line for line in draft.splitlines() if not line.lstrip().startswith("#"))
+
+    assert "create_booking" in read_setup(yaml_text)
+
+
+def test_an_argument_named_like_a_reserved_column_stays_an_argument():
+    folder = CASES / "argument_named_start_time"
+    report = _backfill(folder / "actions.csv", folder / "records.csv", folder / "setup.yaml")
+
+    # start_time is the booking's time and name the patient's, not the call's time and tool.
+    assert "call-1  mismatch  start_time: expected 2026-11-03T10:00:00Z, got 2026-11-03T11:00:00Z" in report
+    assert report.splitlines()[0].startswith("1 call from 2026-11-02T10:00:00Z")
+
+
+def test_the_setup_can_name_the_actions_tables_own_columns():
+    folder = CASES / "columns_override"
+    report = _backfill(folder / "actions.csv", folder / "records.csv", folder / "setup.yaml")
+
+    assert report.splitlines()[0] == "The checked call passed."
+    assert "s-1  id=1" in report
+
+
+def test_langfuse_calls_are_grouped_by_agent_not_by_trace():
+    [action] = load_actions(FORMATS / "langfuse" / "mismatch_observations.json")
+
+    assert action.agent == "langfuse"
+    assert action.trace_id  # the trace is still kept, for linking back
 
 
 def test_without_setup_prints_tools_and_draft_setup():

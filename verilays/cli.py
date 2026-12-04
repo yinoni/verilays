@@ -82,8 +82,9 @@ def mcp_server():
 @click.option("--setup", "setup_path", required=False, default=None,
               type=click.Path(exists=True, dir_okay=False),
               help="YAML: how each tool's calls are checked. Without it, prints the tools found and a draft setup.")
-@click.option("--source", "source", default="files",
-              help="Name stored on look-back rows (with VERILAYS_DSN). Default: files.")
+@click.option("--source", "source", default=None,
+              help="Name the calls are stored under (with VERILAYS_DSN); a rerun skips calls already checked "
+                   "under it. Default: the platform (retell, vapi, langfuse), or a fingerprint of the file.")
 @click.option("--recheck", is_flag=True, default=False,
               help="Re-check actions that already have a final look-back verdict in the store.")
 @click.option("--rate", "rate", type=float, default=5.0,
@@ -94,17 +95,22 @@ def backfill(actions_path, records_path, setup_path, source, recheck, rate):
 
     from verilays import lookback
     from verilays.lookback.compare import check_action, mark_duplicates
-    from verilays.lookback.live import RateLimiter, check_live
+    from verilays.lookback.live import PostgresConnections, RateLimiter, check_live
     from verilays.lookback.persist import persist_verdicts, should_check, verdict_from_row
     from verilays.lookback.types import Verdict
     from verilays.store import find_lookback_action
 
+    setup_text = None
+    if setup_path is not None:
+        with open(setup_path, encoding="utf-8") as f:
+            setup_text = f.read()
     try:
-        actions = lookback.load_actions(actions_path)
+        columns = lookback.read_columns(setup_text) if setup_text is not None else {}
+        actions = lookback.load_actions(actions_path, columns=columns)
     except lookback.FileError as e:
         raise click.ClickException(str(e))
 
-    if setup_path is None:
+    if setup_text is None:
         if records_path is None:
             raise click.UsageError("without --setup, pass --records so a draft setup can be guessed")
         try:
@@ -115,8 +121,7 @@ def backfill(actions_path, records_path, setup_path, source, recheck, rate):
         return
 
     try:
-        with open(setup_path, encoding="utf-8") as f:
-            setups = lookback.read_setup(f.read())
+        setups = lookback.read_setup(setup_text)
     except lookback.FileError as e:
         raise click.ClickException(str(e))
 
@@ -135,31 +140,40 @@ def backfill(actions_path, records_path, setup_path, source, recheck, rate):
     if dsn:
         verilays.init(dsn)
 
+    if source is None:
+        source = lookback.default_source(actions_path)
+
     checked_at = datetime.datetime.now(datetime.timezone.utc)
     limiter = RateLimiter(rate)
+    connections = PostgresConnections()
     verdicts = []
-    for action in actions:
-        setup = setups.get(action.tool)
-        # Final rows stay as stored: count as skipped, keep them in the report, don't re-check.
-        if dsn:
-            existing = find_lookback_action(dsn, source, action.call_id)
-            if not should_check(existing, recheck):
-                verdicts.append(verdict_from_row(action, existing))
+    try:
+        for action in actions:
+            setup = setups.get(action.tool)
+            if setup is None:
+                # Listed once in the report, never stored: there's nothing to check again later.
+                verdicts.append(Verdict(action, "unchecked", f"the setup has no check for {action.tool}",
+                                        no_setup=True))
                 continue
-        if setup is None:
-            verdicts.append(Verdict(action, "unchecked", f"the setup has no check for {action.tool}"))
-            continue
-        system = (setup.system or "").split(":")[0]
-        if system in ("postgres", "google_calendar"):
-            verdicts.append(check_live(action, setup, limiter))
-        else:
-            if records is None:
-                raise click.ClickException(f"tool {action.tool}: needs --records (system is not live)")
-            verdicts.append(check_action(action, setup, records))
+            # Final rows stay as stored: count as skipped, keep them in the report, don't re-check.
+            if dsn:
+                existing = find_lookback_action(dsn, source, action.call_id)
+                if not should_check(existing, recheck):
+                    verdicts.append(verdict_from_row(action, existing))
+                    continue
+            system = (setup.system or "").split(":")[0]
+            if system in ("postgres", "google_calendar"):
+                verdicts.append(check_live(action, setup, limiter, connections=connections))
+            else:
+                if records is None:
+                    raise click.ClickException(f"tool {action.tool}: needs --records (system is not live)")
+                verdicts.append(check_action(action, setup, records))
+    finally:
+        connections.close()
     mark_duplicates(verdicts)
 
     if dsn:
         counts = persist_verdicts(dsn, source, verdicts, setups, checked_at, recheck=recheck)
         click.echo(f"Store ({source}): wrote {counts['written']}, skipped {counts['skipped']}.", err=True)
 
-    click.echo(lookback.render(verdicts, checked_at))
+    click.echo(lookback.render(verdicts, checked_at, source=source if dsn else None))

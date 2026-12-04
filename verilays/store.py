@@ -125,10 +125,12 @@ def upsert_lookback_action(dsn, *, source, action_type, system, params, result, 
             """UPDATE verilays_actions SET
                  action_type = %s, system = %s, params = %s, result = %s, status = %s, evidence = %s,
                  run_id = %s, attempts = %s, next_check_at = %s, deadline_at = %s,
-                 checker_version = %s, updated_at = %s, notified = false
+                 checker_version = %s, updated_at = %s,
+                 -- Only a new verdict is news: a recheck that confirms the old one doesn't alert again.
+                 notified = CASE WHEN status IS DISTINCT FROM %s THEN false ELSE notified END
                WHERE action_id = %s""",
             (action_type, system, _jsonb(params), _jsonb(result), status, _jsonb(evidence),
              run_id, attempts, checked_at, deadline_at, checker_version, checked_at,
-             existing["action_id"]),
+             status, existing["action_id"]),
         )
         return "updated"

@@ -49,7 +49,19 @@ def _evidence(verdict):
         evidence["duplicate_of_call"] = verdict.duplicate_of
     if verdict.found_by_fields:
         evidence["found_by_fields"] = True
+    if verdict.record_key:
+        # So a later run can still tell that a new call is a second create of this call's record.
+        tool, identity = verdict.record_key
+        evidence["record_key"] = [tool, [list(pair) for pair in identity]]
     return evidence
+
+
+def _record_key(evidence):
+    stored = evidence.get("record_key")
+    if not (isinstance(stored, list) and len(stored) == 2 and isinstance(stored[1], list)):
+        return None
+    tool, identity = stored
+    return (tool, tuple(tuple(pair) for pair in identity))
 
 
 def should_check(existing, recheck):
@@ -79,6 +91,7 @@ def verdict_from_row(action, row):
         matched=evidence.get("matched") or {},
         notes=list(evidence.get("notes") or []),
         duplicate_of=evidence.get("duplicate_of_call"),
+        record_key=_record_key(evidence),
     )
 
 
@@ -86,6 +99,8 @@ def persist_verdicts(dsn, source, verdicts, setups, checked_at, recheck=False):
     """Write each verdict that was (re)checked. Skips final rows unless recheck. Returns counts."""
     written = skipped = 0
     for verdict in verdicts:
+        if verdict.no_setup:
+            continue
         action = verdict.action
         existing = find_lookback_action(dsn, source, action.call_id)
         if not should_check(existing, recheck):

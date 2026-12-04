@@ -1,0 +1,5 @@
+columns: {call_id: span, time: called_on, agent: bot, tool: function_name, result: response}
+tools:
+  create_booking:
+    lookup_field: {id: booking_id}
+    fields_to_compare: [start_time, email]

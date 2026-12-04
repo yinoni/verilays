@@ -8,7 +8,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 from verilays.checks import ConfigError
-from verilays.systems.postgres import VERILAYS_POSTGRES_ENV
+from verilays.systems.postgres import CHECK_TIMEOUT_SECONDS, VERILAYS_POSTGRES_ENV
 
 from .compare import _answer_value, check_action
 from .normalize import normalize
@@ -32,18 +32,35 @@ class RateLimiter:
         self._last = time.monotonic()
 
 
-def _postgres_url():
-    if VERILAYS_POSTGRES_ENV not in os.environ:
-        raise ConfigError(f"{VERILAYS_POSTGRES_ENV} is not set; set it to the URL of the database to check")
-    return os.environ[VERILAYS_POSTGRES_ENV]
+def _postgres_env(db):
+    """The worker's variable for this database: VERILAYS_POSTGRES, or VERILAYS_POSTGRES_<DB> for `db`."""
+    return f"{VERILAYS_POSTGRES_ENV}_{db.upper()}" if db else VERILAYS_POSTGRES_ENV
 
 
-def _connect_ro():
-    return psycopg.connect(
-        _postgres_url(),
-        row_factory=dict_row,
-        options="-c default_transaction_read_only=on",
-    )
+class PostgresConnections:
+    """One read-only connection per database for the whole run, with the worker's timeouts, so a
+    stuck database fails the lookup in seconds instead of hanging the command.
+    """
+
+    def __init__(self):
+        self._open = {}
+
+    def get(self, db=None):
+        env = _postgres_env(db)
+        if env not in self._open:
+            if env not in os.environ:
+                raise ConfigError(f"{env} is not set; set it to the URL of the database to check")
+            self._open[env] = psycopg.connect(
+                os.environ[env], row_factory=dict_row, autocommit=True,
+                connect_timeout=CHECK_TIMEOUT_SECONDS,
+                options=f"-c statement_timeout={CHECK_TIMEOUT_SECONDS}s -c default_transaction_read_only=on",
+            )
+        return self._open[env]
+
+    def close(self):
+        for conn in self._open.values():
+            conn.close()
+        self._open.clear()
 
 
 def _columns(setup):
@@ -57,7 +74,7 @@ def _columns(setup):
     return cols or {"*"}
 
 
-def fetch_postgres_records(action, setup, limiter):
+def fetch_postgres_records(action, setup, limiter, connections):
     """0–2 matching rows as plain dicts, for the pure comparer."""
     if not setup.table:
         raise ValueError(f"tool {action.tool}: system postgres needs table")
@@ -71,18 +88,16 @@ def fetch_postgres_records(action, setup, limiter):
         value = _answer_value(action, name)
         if normalize(value) is None:
             if setup.find_by_fields:
-                return _fetch_postgres_by_fields(action, setup, limiter, col_sql)
+                return _fetch_postgres_by_fields(action, setup, connections, col_sql)
             return []
-        with _connect_ro() as conn:
-            query = sql.SQL("SELECT {cols} FROM {table} WHERE {col} = %s LIMIT 2").format(
-                cols=col_sql, table=sql.Identifier(setup.table), col=sql.Identifier(column),
-            )
-            return [dict(r) for r in conn.execute(query, (value,)).fetchall()]
-    return _fetch_postgres_by_fields(action, setup, limiter, col_sql)
+        query = sql.SQL("SELECT {cols} FROM {table} WHERE {col} = %s LIMIT 2").format(
+            cols=col_sql, table=sql.Identifier(setup.table), col=sql.Identifier(column),
+        )
+        return [dict(r) for r in connections.get(setup.db).execute(query, (value,)).fetchall()]
+    return _fetch_postgres_by_fields(action, setup, connections, col_sql)
 
 
-def _fetch_postgres_by_fields(action, setup, limiter, col_sql=None):
-    limiter.wait()
+def _fetch_postgres_by_fields(action, setup, connections, col_sql=None):
     if col_sql is None:
         cols = _columns(setup)
         col_sql = (sql.SQL("*") if cols == {"*"}
@@ -93,25 +108,25 @@ def _fetch_postgres_by_fields(action, setup, limiter, col_sql=None):
     where = sql.SQL(" AND ").join(
         sql.SQL("{} IS NOT DISTINCT FROM %s").format(sql.Identifier(column)) for column in key
     )
-    with _connect_ro() as conn:
-        query = sql.SQL("SELECT {cols} FROM {table} WHERE {where} LIMIT 2").format(
-            cols=col_sql, table=sql.Identifier(setup.table), where=where,
-        )
-        return [dict(r) for r in conn.execute(query, list(key.values())).fetchall()]
+    query = sql.SQL("SELECT {cols} FROM {table} WHERE {where} LIMIT 2").format(
+        cols=col_sql, table=sql.Identifier(setup.table), where=where,
+    )
+    return [dict(r) for r in connections.get(setup.db).execute(query, list(key.values())).fetchall()]
 
 
 def event_as_record(event):
     """One Google Calendar event → a records row (keeps cancelled events for cancelled-later)."""
     start = (event.get("start") or {}).get("dateTime") or (event.get("start") or {}).get("date")
     end = (event.get("end") or {}).get("dateTime") or (event.get("end") or {}).get("date")
-    emails = ",".join(a.get("email", "") for a in event.get("attendees") or [] if a.get("email"))
+    # A list, so one expected email matches when it's among the guests (the clinic's own address too).
+    emails = [a["email"] for a in event.get("attendees") or [] if a.get("email")]
     return {
         "id": event.get("id"),
         "event_id": event.get("id"),
         "start": start,
         "end": end,
         "title": event.get("summary"),
-        "attendee_email": (emails.split(",")[0] if emails else None),
+        "attendee_email": emails,
         "attendee_emails": emails,
         "last_modified": event.get("updated"),
         "status": event.get("status"),
@@ -155,15 +170,24 @@ def fetch_google_calendar_records(action, setup, limiter, service=None, calendar
     return [event_as_record(e) for e in events]
 
 
-def check_live(action, setup, limiter=None, *, postgres_records=None, google_events=None, google_service=None):
-    """One live look-back check. Test hooks: postgres_records / google_events / google_service."""
+def check_live(action, setup, limiter=None, *, connections=None, postgres_records=None, google_events=None,
+               google_service=None):
+    """One live look-back check. connections: a run's PostgresConnections (one is opened and closed for
+    this call when not given). Test hooks: postgres_records / google_events / google_service.
+    """
     limiter = limiter or RateLimiter()
     system = (setup.system or "").split(":")[0]
     try:
         if system == "postgres":
-            records = (postgres_records if postgres_records is not None
-                       else fetch_postgres_records(action, setup, limiter))
-            return check_action(action, setup, records)
+            if postgres_records is not None:
+                return check_action(action, setup, postgres_records)
+            own = connections is None
+            connections = connections or PostgresConnections()
+            try:
+                return check_action(action, setup, fetch_postgres_records(action, setup, limiter, connections))
+            finally:
+                if own:
+                    connections.close()
         if system == "google_calendar":
             live_setup = setup
             if setup.status_column is None:

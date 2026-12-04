@@ -6,6 +6,18 @@ def _as_dict(value):
     return value if isinstance(value, dict) else {}
 
 
+def _agent(row):
+    """The agent's name: the trace's name or user when the export has them, else one group, "langfuse".
+    Never the trace id: that would give every conversation its own row in the per-agent table.
+    """
+    metadata = _as_dict(row.get("metadata"))
+    for value in (row.get("traceName"), row.get("trace_name"), metadata.get("agent"),
+                  row.get("userId"), row.get("user_id")):
+        if value:
+            return str(value)
+    return "langfuse"
+
+
 def read_langfuse_actions(data):
     """data: one observation or a list. Input → arguments, output → result, id → call_id, traceId → trace."""
     rows = data if isinstance(data, list) else [data]
@@ -36,7 +48,7 @@ def read_langfuse_actions(data):
         actions.append(Action(
             call_id=str(row.get("id") or ""),
             time=str(row.get("startTime") or row.get("start_time") or ""),
-            agent=str(row.get("traceId") or row.get("trace_id") or ""),
+            agent=_agent(row),
             tool=str(row.get("name") or ""),
             arguments=_as_dict(row.get("input")),
             result=result,
