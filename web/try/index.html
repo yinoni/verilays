@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verilays · Check your agent's past bookings</title>
+  <meta name="description" content="Did your agent's bookings really happen? Drop in its call logs and your records: the check runs in this page, nothing is uploaded.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="https://github.com/yinoni/verilays">Verilays</a>
+      <a class="source" href="https://github.com/yinoni/verilays">Open source on GitHub</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="intro">
+      <h1>Did your agent's bookings really happen?</h1>
+      <p class="lede">Drop in your agent's call logs and your records as they are today. Verilays checks every
+        booking the agent said it made against what is really there.</p>
+      <p class="private"><span class="dot dot-ok" aria-hidden="true"></span>Your files never leave this computer:
+        the check runs inside this page. Nothing is uploaded or kept.</p>
+    </section>
+
+    <p id="engine-status" class="status" role="status">Loading Python in your browser (about 15 MB, once)…</p>
+
+    <ol class="steps">
+      <li class="step" id="step-actions">
+        <h2><span class="num">1</span>Your agent's calls</h2>
+        <p class="hint">A Retell, Vapi or Langfuse export (JSON), or a CSV / Excel file with one tool call per row.</p>
+        <label class="drop" data-slot="actions">
+          <input type="file" accept=".json,.csv,.xlsx,.xlsm,.txt" hidden>
+          <span class="drop-text">Drop the file here, or <u>choose it</u></span>
+          <span class="drop-name"></span>
+        </label>
+      </li>
+
+      <li class="step" id="step-records">
+        <h2><span class="num">2</span>Your records, as they are now</h2>
+        <p class="hint">A Google Calendar export (.ics), or a CSV / Excel / JSON export of your bookings table.</p>
+        <label class="drop" data-slot="records">
+          <input type="file" accept=".ics,.json,.csv,.xlsx,.xlsm,.txt" hidden>
+          <span class="drop-text">Drop the file here, or <u>choose it</u></span>
+          <span class="drop-name"></span>
+        </label>
+        <p class="or">No files at hand? <button type="button" id="try-examples" class="link" disabled>Try with example files</button>
+          (a dental clinic's week of calls and its calendar).</p>
+      </li>
+
+      <li class="step" id="step-match" hidden>
+        <h2><span class="num">3</span>Confirm how calls match your records</h2>
+        <p class="hint">Verilays guessed which record each call made, and which fields should agree. Fix anything
+          that's wrong. Nothing runs until you confirm.</p>
+        <p id="match-message" class="notice" hidden></p>
+        <div id="tools"></div>
+        <p id="match-error" class="notice notice-error" hidden></p>
+        <button type="button" id="run" class="primary">Run the check</button>
+      </li>
+    </ol>
+
+    <p id="file-error" class="notice notice-error" role="alert" hidden></p>
+
+    <section id="report" class="report" hidden>
+      <div class="report-head">
+        <h2>Report</h2>
+        <button type="button" id="download" class="secondary">Download the report</button>
+      </div>
+      <div id="report-body" class="report-body"></div>
+      <details class="setup">
+        <summary>Run the same check from the command line</summary>
+        <p>Save this as <code>setup.yaml</code>, then run
+          <code>verilays backfill --actions CALLS --records RECORDS --setup setup.yaml</code>.</p>
+        <pre id="setup-yaml"></pre>
+      </details>
+    </section>
+  </main>
+
+  <footer class="wrap foot">
+    <p>Verilays only reads the two files. It never calls your agent's tools or changes your records.</p>
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js"></script>
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>

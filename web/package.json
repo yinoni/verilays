@@ -1,0 +1,8 @@
+{
+  "name": "verilays-try-page",
+  "private": true,
+  "description": "Only for the engine test: runs the try-it page's Python (Pyodide) in Node. npm install --prefix web",
+  "devDependencies": {
+    "pyodide": "314.0.8"
+  }
+}

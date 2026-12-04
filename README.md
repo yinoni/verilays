@@ -200,6 +200,11 @@ Everything runs in your infrastructure: the action store is your Postgres, and t
 
 ## Check past calls from files
 
+**No install:** [try it in your browser](https://yinoni.github.io/verilays/). Drop in your agent's call
+logs (a Retell, Vapi or Langfuse export, or a CSV) and your records (a Google Calendar export, or a CSV),
+confirm how they match, and read the report. The check runs inside the page: your files are never
+uploaded or kept. "Try with example files" runs it on a made-up dental clinic's week of calls.
+
 When the calls and the records are already files, check them without the worker or a database:
 
 ```
@@ -219,6 +224,10 @@ tools:
     status_column: status
     cancelled_value: cancelled
 ```
+
+Without `--setup`, it lists the tools it found and drafts a setup from the two files. `--from retell`
+(or `vapi`, `langfuse`) pulls the calls straight from the platform with your own key instead of a file.
+[examples/lookback](examples/lookback/README.md) walks through all of it by hand.
 
 A call is verified when every compared field matches, a mismatch when one differs (the report shows the column, the expected value and the value there now), and missing when the record isn't there. Changed or cancelled after the call is ambiguous: someone else changed it after the agent's write, and it isn't counted against the agent. Verilays only reads these files. It never calls the agent's tools.
 
@@ -297,6 +306,20 @@ It starts Postgres and runs a booking agent through eight scenarios while the wo
 | overwritten | writes the row; someone moves it to 12:00 after it was verified | `ambiguous` |
 | tool raises | raises `RuntimeError` | `failed`; the agent gets the same exception |
 | store down | works, but the action store can't be reached | not recorded; a warning is logged |
+
+
+### Checking past calls
+
+```
+docker compose run --build --rm lookback-demo
+```
+
+No database: it checks a dental clinic's week of calls (a Retell export) against its calendar (a Google
+Calendar export) and prints the report. The agent said "booked" for Maya, and her visit isn't in the
+calendar: `tc_04a  missing  not found`. It also catches a visit booked at the wrong time and one booked
+twice, and leaves out two that the clinic changed after the call. The files are in
+[examples/lookback](examples/lookback/README.md); the [browser page](https://yinoni.github.io/verilays/)
+runs the same files with "Try with example files".
 
 ## License
 

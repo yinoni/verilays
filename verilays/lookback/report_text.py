@@ -1,4 +1,5 @@
-"""The look-back report as plain text."""
+"""The look-back report, as plain text and as HTML: one list of blocks, two ways to print it."""
+import html
 import math
 from collections import Counter
 
@@ -36,18 +37,26 @@ def _diff_text(verdict):
                      for d in verdict.diff)
 
 
-def _table(verdicts):
-    agents = sorted({verdict.action.agent for verdict in verdicts})
-    width = max([len("agent"), *map(len, agents)])
-    lines = ["agent".ljust(width) + "".join(f"  {status}" for status in STATUSES)]
-    for agent in agents:
+def _table_rows(verdicts):
+    """[agent, verified, mismatch, missing, ambiguous, unchecked] per agent."""
+    rows = []
+    for agent in sorted({verdict.action.agent for verdict in verdicts}):
         mine = [verdict.status for verdict in verdicts if verdict.action.agent == agent]
-        lines.append(agent.ljust(width) + "".join(f"  {mine.count(status):>{len(status)}}" for status in STATUSES))
+        rows.append([agent, *(mine.count(status) for status in STATUSES)])
+    return rows
+
+
+def _table(rows):
+    width = max([len("agent"), *(len(row[0]) for row in rows)])
+    lines = ["agent".ljust(width) + "".join(f"  {status}" for status in STATUSES)]
+    for agent, *counts in rows:
+        lines.append(agent.ljust(width) + "".join(f"  {n:>{len(status)}}" for n, status in zip(counts, STATUSES)))
     return lines
 
 
 def _line(call_id, label, *parts):
-    return "  ".join([call_id, label, *(part for part in parts if part)])
+    """One call's line, as its parts: the call id, a label, then what was found."""
+    return [str(call_id), str(label), *(str(part) for part in parts if part)]
 
 
 def _needs_attention(verdict):
@@ -97,52 +106,97 @@ def _not_checked(skipped):
     return ", ".join(f"{tool} \u00d7{n}" for tool, n in sorted(tools.items()))
 
 
-def render(verdicts, checked_at, source=None, pulled=None):
-    """The report for one look-back run; checked_at is a UTC datetime. source: the name the calls were
-    stored under, when they were. pulled: what was pulled from a platform (window, n of N), when it was.
+def blocks(verdicts, checked_at, source=None, pulled=None):
+    """The report for one look-back run as blocks; checked_at is a UTC datetime. source: the name the
+    calls were stored under, when they were. pulled: what was pulled from a platform, when it was.
 
-    Calls of tools with no check in the setup are listed once at the end and left out of everything else.
+    ("lead", [sentences]), ("table", heading, rows), ("lines", heading, [[call id, label, part, ...]], tone: bad, warn, muted or ok),
+    ("text", sentence). Calls of tools with no check in the setup are listed once at the end and left
+    out of everything else.
     """
     skipped = [verdict for verdict in verdicts if verdict.no_setup]
     verdicts = [verdict for verdict in verdicts if not verdict.no_setup]
-    lines = []
+    lead = []
     if verdicts and all(v.status == "verified" and not _needs_attention(v) for v in verdicts):
-        lines.append("The checked call passed." if len(verdicts) == 1
-                     else f"All {len(verdicts)} checked calls passed.")
+        lead.append("The checked call passed." if len(verdicts) == 1
+                    else f"All {len(verdicts)} checked calls passed.")
     if pulled is not None:
-        lines.append(pulled.summary())
-    lines.append(_window(verdicts, checked_at))
+        lead.append(pulled.summary())
+    lead.append(_window(verdicts, checked_at))
     if source is not None:
-        lines.append(f'Stored under source "{source}": a rerun skips calls already checked'
-                     " (--recheck checks them again).")
-    lines += ["", "Results per agent", *_table(verdicts)]
+        lead.append(f'Stored under source "{source}": a rerun skips calls already checked'
+                    " (--recheck checks them again).")
+    out = [("lead", lead), ("table", "Results per agent", _table_rows(verdicts))]
 
     attention = [verdict for verdict in verdicts if _needs_attention(verdict)]
     if attention:
-        lines += ["", "Needs attention", *(line for v in attention for line in _attention_lines(v))]
+        out.append(("lines", "Needs attention", [line for v in attention for line in _attention_lines(v)], "bad"))
 
     ambiguous = [verdict for verdict in verdicts if verdict.status == "ambiguous"]
     if ambiguous:
-        lines += ["", "Changed by someone else after the call (not counted against the agent)"]
-        lines += [_line(v.action.call_id, v.reason, _diff_text(v), *v.notes) for v in ambiguous]
+        out.append(("lines", "Changed by someone else after the call (not counted against the agent)",
+                    [_line(v.action.call_id, v.reason, _diff_text(v), *v.notes) for v in ambiguous], "warn"))
 
     unchecked = [verdict for verdict in verdicts if verdict.status == "unchecked"]
     if unchecked:
-        lines += ["", "Couldn't check", *(_line(v.action.call_id, v.reason) for v in unchecked)]
+        out.append(("lines", "Couldn't check", [_line(v.action.call_id, v.reason) for v in unchecked], "muted"))
 
     verified = [v for v in verdicts if v.status == "verified" and not _needs_attention(v)][:VERIFIED_EXAMPLES]
     if verified:
-        lines += ["", "Verified examples", *map(_example_line, verified)]
+        out.append(("lines", "Verified examples", [_example_line(v) for v in verified], "ok"))
 
     # The rate is over the calls we could judge, and every call that needs attention is one of them.
     judged = [verdict for verdict in verdicts
               if verdict.status in ("verified", "mismatch", "missing") or _needs_attention(verdict)]
-    lines += ["", _sample_sentence(len(attention), len(judged))]
+    out.append(("text", _sample_sentence(len(attention), len(judged))))
     if skipped:
-        lines += ["", f"Not checked (no setup for these tools): {_not_checked(skipped)}"]
+        out.append(("text", f"Not checked (no setup for these tools): {_not_checked(skipped)}"))
     if pulled is not None:
-        lines += ["", f"Verilays only read calls from {pulled.platform.capitalize()} and the records."
-                      " It never called the agent's tools."]
+        out.append(("text", f"Verilays only read calls from {pulled.platform.capitalize()} and the records."
+                            " It never called the agent's tools."))
     else:
-        lines += ["", "Verilays only read these files. It never called the agent's tools."]
+        out.append(("text", "Verilays only read these files. It never called the agent's tools."))
+    return out
+
+
+def render(verdicts, checked_at, source=None, pulled=None):
+    """The report as plain text, as the command line prints it."""
+    lines = []
+    for block in blocks(verdicts, checked_at, source=source, pulled=pulled):
+        kind = block[0]
+        if kind == "lead":
+            lines += block[1]
+        elif kind == "table":
+            lines += ["", block[1], *_table(block[2])]
+        elif kind == "lines":
+            lines += ["", block[1], *("  ".join(parts) for parts in block[2])]
+        else:
+            lines += ["", block[1]]
     return "\n".join(lines)
+
+
+def render_html(verdicts, checked_at, source=None, pulled=None):
+    """The same report as an HTML fragment: every sentence and line of the text, with headings, a table
+    and one list item per call. Classes: vl-lead, vl-table, vl-calls, vl-id, vl-label, vl-text.
+    """
+    e = html.escape
+    out = []
+    for block in blocks(verdicts, checked_at, source=source, pulled=pulled):
+        kind = block[0]
+        if kind == "lead":
+            out += [f'<p class="vl-lead">{e(sentence)}</p>' for sentence in block[1]]
+        elif kind == "table":
+            head = "".join(f"<th>{e(name)}</th>" for name in ("agent", *STATUSES))
+            body = "".join("<tr>" + f"<th>{e(row[0])}</th>" + "".join(f'<td data-label="{status}">{n}</td>' for status, n in zip(STATUSES, row[1:])) + "</tr>"
+                           for row in block[2])
+            out.append(f'<h3>{e(block[1])}</h3><div class="vl-scroll"><table class="vl-table">'
+                       f"<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>")
+        elif kind == "lines":
+            items = "".join(f'<li><span class="vl-id">{e(parts[0])}</span> <span class="vl-label">{e(parts[1])}</span>'
+                            + "".join(f" <span>{e(part)}</span>" for part in parts[2:]) + "</li>"
+                            for parts in block[2])
+            out.append(f'<h3><span class="vl-dot vl-{block[3]}" aria-hidden="true"></span>{e(block[1])}</h3>'
+                       f'<ul class="vl-calls">{items}</ul>')
+        else:
+            out.append(f'<p class="vl-text">{e(block[1])}</p>')
+    return "\n".join(out)
