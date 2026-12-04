@@ -122,3 +122,60 @@ def test_a_retell_export_file_can_be_written_back_and_other_platforms_cant(fake)
     refused = run("backfill", "--from", "vapi", *WINDOW, *CHECK, "--rate", "1000", "--write-to-retell")
     assert refused.exit_code == 2
     assert "--write-to-retell works on Retell calls" in refused.output
+
+
+def test_a_call_with_a_tool_call_not_judged_this_run_keeps_its_earlier_note():
+    from datetime import datetime, timezone
+
+    from verilays.lookback.types import Action, Verdict
+    from verilays.lookback.writeback import call_notes
+
+    def verdict(call, tool_call, status, reason=""):
+        action = Action(call_id=tool_call, time="", agent="a", tool="create_booking", arguments={}, trace_id=call)
+        return Verdict(action, status, reason)
+
+    notes = call_notes([verdict("call_1", "tc_1a", "verified"), verdict("call_1", "tc_1b", "unchecked", "lookup failed"),
+                        verdict("call_2", "tc_2a", "verified")], datetime(2026, 12, 4, 12, tzinfo=timezone.utc))
+
+    assert set(notes) == {"call_2"}  # call_1's missing tool call may be the one that failed
+
+
+def test_write_back_needs_every_tool_of_a_call(fake):
+    fake()
+
+    result = run("backfill", "--from", "retell", *WINDOW, *CHECK, "--tool", "create_booking", "--write-to-retell")
+
+    assert result.exit_code == 2
+    assert "leave out --tool" in result.output
+
+
+def test_three_failures_in_a_row_stop_the_write_back_once(fake):
+    served = fake(fail_update=["call_01", "call_02", "call_03"])
+
+    output = write_back()
+
+    assert len(writes(served)) == 3
+    assert output.count("Stopped after 3 failures in a row") == 1
+    assert "3 of 7 checked calls need attention (43%)." in output
+
+
+def test_a_refused_key_on_reading_is_said_as_such(fake, monkeypatch):
+    fake()
+    monkeypatch.setenv("RETELL_API_KEY", "bad")
+
+    result = run("backfill", "--actions", str(KIT / "calls.json"), *CHECK, "--write-to-retell")
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count("Retell refused the key when reading call") == 1
+    assert "3 of 7 checked calls need attention (43%)." in result.output
+
+
+def test_an_unexpected_error_in_the_write_back_still_prints_the_report(fake, monkeypatch):
+    fake()
+    monkeypatch.setenv("RETELL_BASE_URL", "not a url")
+
+    result = run("backfill", "--actions", str(KIT / "calls.json"), *CHECK, "--write-to-retell")
+
+    assert result.exit_code == 0, result.output
+    assert "Couldn't write the verdicts back to Retell:" in result.output
+    assert "3 of 7 checked calls need attention (43%)." in result.output

@@ -193,14 +193,16 @@ curl -s -H "Authorization: Bearer $RETELL_API_KEY" $RETELL_BASE_URL/v2/get-call/
 ```
 
 The team's own `crm_ticket` is still there. The status is the call's worst: `mismatch`, `missing` or
-`duplicate` first, then `ambiguous`, else `verified`. A call with nothing checked (no setup for its tools,
-or it couldn't be fetched) gets no note.
+`duplicate` first, then `ambiguous`, else `verified`. A call with nothing checked (no setup for its tools)
+gets no note, and a call that couldn't be fetched, or with a tool call that couldn't be checked this run,
+keeps the note it had: a note from part of a call could say `verified` over a missing booking. For the same
+reason `--tool` can't be combined with `--write-to-retell`.
 
 | Run | Expected result |
 |---|---|
 | run it again | `wrote the verdict onto 0 calls, 8 unchanged since the last run`: nothing is written when the verdict is the same |
 | leave out `--write-to-retell` | nothing is written: it's off unless asked |
-| `export RETELL_API_KEY=readonly` (the fake's read-only key) | says once `Your Retell key can't edit calls, so the verdicts weren't written back`, and the report still prints |
+| `export RETELL_API_KEY=readonly` (the fake's read-only key), on a fresh fake | says once `Your Retell key can't edit calls, so the verdicts weren't written back`, and the report still prints |
 | restart the fake with `--fail-update call_03` | `Couldn't write the verdict onto call call_03: HTTP 500 ...`, the other 7 written |
 | `--from vapi --write-to-retell` | stops: it works on Retell calls only (Vapi calls have no place for it) |
 

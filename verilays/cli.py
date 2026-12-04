@@ -130,7 +130,9 @@ def _pull(platform, since, until, agents, tools, sample, rate):
                    "metadata (the call's other metadata is kept). Needs a RETELL_API_KEY that can edit calls.")
 def backfill(actions_path, platform, since, until, agents, tools, sample, records_path, setup_path, source,
              recheck, rate, no_langfuse_scores, write_to_retell):
-    """Check past calls from files or live systems. Only reads; never calls the agent's tools."""
+    """Check past calls from files or live systems. Only reads, unless asked to write the verdicts back
+    (--write-to-retell, the Langfuse score); never calls the agent's tools.
+    """
     import datetime
 
     from verilays import lookback
@@ -146,6 +148,9 @@ def backfill(actions_path, platform, since, until, agents, tools, sample, record
     if write_to_retell and (platform or _source_or_none(actions_path)) not in ("retell", None):
         raise click.UsageError("--write-to-retell works on Retell calls: use --from retell, or a Retell export "
                                "(or a file `verilays pull --from retell` wrote) as --actions")
+    if write_to_retell and tools:
+        raise click.UsageError("--write-to-retell writes one note per call, so it needs every tool of the call: "
+                               "leave out --tool")
 
     setup_text = None
     if setup_path is not None:
@@ -280,7 +285,11 @@ def _write_to_retell(verdicts, checked_at, limiter):
     """
     from verilays.lookback.writeback import call_notes, write_to_retell
 
-    done = write_to_retell(call_notes(verdicts, checked_at), limiter)
+    try:
+        done = write_to_retell(call_notes(verdicts, checked_at), limiter)
+    except Exception as e:  # the report matters more than the notes: say so and carry on
+        click.echo(f"Couldn't write the verdicts back to Retell: {e}", err=True)
+        return 0
     for message in done.messages:
         click.echo(message, err=True)
     click.echo(done.summary(), err=True)
