@@ -134,3 +134,15 @@ def upsert_lookback_action(dsn, *, source, action_type, system, params, result, 
              status, existing["action_id"]),
         )
         return "updated"
+
+
+def link_lookback_duplicate(dsn, source, span_id, first_span_id):
+    """Point a look-back row's duplicate_of at the row of the call it duplicates, so the report and the
+    MCP server show it like any other duplicate."""
+    with psycopg.connect(dsn) as conn:
+        conn.execute(
+            "UPDATE verilays_actions SET duplicate_of ="
+            " (SELECT action_id FROM verilays_actions WHERE source = %s AND span_id = %s LIMIT 1)"
+            " WHERE source = %s AND span_id = %s",
+            (source, first_span_id, source, span_id),
+        )

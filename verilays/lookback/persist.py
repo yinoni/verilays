@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 
 from verilays.checks import CHECKER_VERSION
-from verilays.store import find_lookback_action, upsert_lookback_action
+from verilays.store import find_lookback_action, link_lookback_duplicate, upsert_lookback_action
 
 from .normalize import parse_time
 from .types import FieldDiff, Verdict
@@ -98,6 +98,7 @@ def verdict_from_row(action, row):
 def persist_verdicts(dsn, source, verdicts, setups, checked_at, recheck=False):
     """Write each verdict that was (re)checked. Skips final rows unless recheck. Returns counts."""
     written = skipped = 0
+    duplicates = []
     for verdict in verdicts:
         if verdict.no_setup:
             continue
@@ -129,4 +130,9 @@ def persist_verdicts(dsn, source, verdicts, setups, checked_at, recheck=False):
             attempts=attempts,
         )
         written += 1
+        if verdict.duplicate_of is not None:
+            duplicates.append(verdict)
+    # After every row is written, so the first call's row exists even when it's later in the file.
+    for verdict in duplicates:
+        link_lookback_duplicate(dsn, source, verdict.action.call_id, verdict.duplicate_of)
     return {"written": written, "skipped": skipped}

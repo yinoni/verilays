@@ -52,11 +52,27 @@ def _count_table(counts):
     return lines
 
 
+def _lookback_reasons(status, evidence):
+    """A look-back row's reason in look-back's own words: its timing isn't the worker's deadline."""
+    diff = [f"{field}: expected {d['expected']}, got {d['got']}" for field, d in (evidence.get("diff") or {}).items()]
+    reason = evidence.get("reason") or ""
+    notes = [note for note in evidence.get("notes") or [] if note]
+    if status == "mismatch":
+        return (diff or [reason]) + notes
+    if status == "ambiguous":
+        return [f"{reason}: {'; '.join(diff)}" if diff else reason] + notes
+    if status == "verified":
+        return []  # shown only as a duplicate, which the caller adds
+    return [reason or status]
+
+
 def attention_line(row):
     status = row["status"]
     evidence = row["evidence"] or {}
     reasons = []
-    if status == "mismatch" and "diff" in evidence:
+    if row.get("source") is not None:
+        reasons += _lookback_reasons(status, evidence)
+    elif status == "mismatch" and "diff" in evidence:
         reasons += [f"{field}: expected {d['expected']}, got {d['got']}"
                     for field, d in evidence["diff"].items()]
     elif status == "ambiguous" and "diff" in evidence:

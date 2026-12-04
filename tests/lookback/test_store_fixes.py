@@ -210,3 +210,28 @@ def test_a_live_google_event_matches_a_guest_among_several():
     verdict = check_live(action, setup, RateLimiter(0), google_events=[event])
 
     assert verdict.status == "verified"
+
+
+def test_the_store_report_words_lookback_rows_in_lookbacks_terms(store):
+    from verilays.report import report
+
+    case("changed_later")
+    case("missing_with_status_column")
+    text = report(DSN)
+
+    assert "changed later: start_time: expected 2026-11-03T10:00:00Z, got 2026-11-03T11:00:00Z" in text
+    assert "changed after verified" not in text
+    [missing] = [line for line in text.splitlines()[1:] if line.split()[1:2] == ["missing"]]
+    assert "  not found; checked by verilays" in missing
+    assert "not found after" not in text
+
+
+def test_a_lookback_duplicate_is_a_duplicate_in_the_store_report_and_the_mcp_server(store):
+    from verilays.report import report
+
+    case("duplicate")
+    first = store.execute("SELECT action_id FROM verilays_actions WHERE span_id = 'call-1'").fetchone()["action_id"]
+
+    assert f"duplicate of {str(first)[:8]}" in report(DSN)
+    [action] = list_actions(DSN)["actions"]
+    assert action["duplicate_of"] == str(first)
