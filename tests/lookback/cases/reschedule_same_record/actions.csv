@@ -1,0 +1,6 @@
+call_id,time,agent,tool,result,booking_id,start_time,email
+call-1,2026-11-02T10:00:00Z,receptionist,create_booking,"{""booking_id"": 7}",,2026-11-03T10:00:00Z,dana@example.com
+call-2,2026-11-02T10:05:00Z,receptionist,reschedule_booking,"{""ok"": true}",7,2026-11-03T10:00:00Z,dana@example.com
+call-3,2026-11-02T10:10:00Z,receptionist,reschedule_booking,"{""ok"": true}",7,2026-11-03T10:00:00Z,dana@example.com
+call-4,2026-11-02T10:15:00Z,receptionist,cancel_booking,"{""ok"": true}",7,,
+call-5,2026-11-02T10:20:00Z,receptionist,create_booking,"{""booking_id"": ""7""}",,2026-11-03T10:00:00Z,dana@example.com

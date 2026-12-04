@@ -70,3 +70,30 @@ def mcp_server():
     except ImportError:
         raise click.ClickException("the MCP server needs the mcp extra: pip install \"verilays[mcp]\"")
     serve(os.environ["VERILAYS_DSN"])
+
+
+@main.command()
+@click.option("--actions", "actions_path", required=True, type=click.Path(exists=True, dir_okay=False),
+              help="CSV of past calls: call_id, time, agent, tool, result (JSON), then the tool's arguments.")
+@click.option("--records", "records_path", required=True, type=click.Path(exists=True, dir_okay=False),
+              help="CSV of the system's records as they are now, one per row.")
+@click.option("--setup", "setup_path", required=True, type=click.Path(exists=True, dir_okay=False),
+              help="YAML: how each tool's calls are checked (lookup_field, fields_to_compare, ...).")
+def backfill(actions_path, records_path, setup_path):
+    """Check past calls from files: which of them really happened. Only reads the files."""
+    import datetime
+
+    from verilays import lookback
+
+    def read(path):
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            return f.read()
+
+    try:
+        actions = lookback.read_actions(read(actions_path))
+        records = lookback.read_records(read(records_path))
+        setups = lookback.read_setup(read(setup_path))
+    except lookback.FileError as e:
+        raise click.ClickException(str(e))
+    checked_at = datetime.datetime.now(datetime.timezone.utc)
+    click.echo(lookback.render(lookback.run_lookback(actions, records, setups), checked_at))

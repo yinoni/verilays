@@ -11,6 +11,8 @@ dependencies = [
     "opentelemetry-api>=1.45.2",
     "google-api-python-client>=2.202.0",
     "google-auth>=2.63.1",
+    # `verilays backfill` reads its setup from a YAML file.
+    "pyyaml>=6",
 ]
 
 [project.optional-dependencies]

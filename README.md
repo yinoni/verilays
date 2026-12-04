@@ -8,7 +8,7 @@ An agent's "done" is a self-report. Verilays is an open-source tool that checks 
 pip install verilays
 ```
 
-[Run it on your servers](#run-it-on-your-servers) · [Use it on your agent](#use-it-on-your-agent) · [How it works](#how-it-works) · [Statuses](#statuses) · [What's next](#whats-next) · [Demo](#demo)
+[Run it on your servers](#run-it-on-your-servers) · [Use it on your agent](#use-it-on-your-agent) · [How it works](#how-it-works) · [Check past calls from files](#check-past-calls-from-files) · [Statuses](#statuses) · [What's next](#whats-next) · [Demo](#demo)
 
 Your agent tells a customer "you're booked for Tuesday at 10:00". The tool returned success, the trace looks fine, and nothing reached the database. Or it landed at 11:00. Or it landed twice. Verilays records what each tool claimed, reads the record back from your own Postgres, and tells you which of these happened.
 
@@ -197,6 +197,30 @@ The server runs on your machine over stdio, with no port, and opens the action s
 If Verilays can't record a call, your tool still runs and returns as normal. It never breaks your agent.
 
 Everything runs in your infrastructure: the action store is your Postgres, and the worker is your container (`Dockerfile`, configured with env vars only). Nothing is sent to us. If you turn on Langfuse or a webhook, verdicts go to your own Langfuse project or URL.
+
+## Check past calls from files
+
+When the calls and the records are already files, check them without the worker or a database:
+
+```
+verilays backfill --actions calls.csv --records bookings.csv --setup setup.yaml
+```
+
+`calls.csv` is one call per row: `call_id`, `time`, `agent`, `tool`, `result` (the tool's answer, as JSON) and one column per argument. `bookings.csv` is the records as they are now, one per row. `setup.yaml` uses the same words as the decorator:
+
+```yaml
+tools:
+  create_booking:
+    lookup_field: {id: booking_id}   # or just id
+    fields_to_compare: [start_time, email]
+    expected: {status: confirmed}
+    find_by_fields: true              # no id in the answer: match on the fields together
+    last_changed: updated_at
+    status_column: status
+    cancelled_value: cancelled
+```
+
+A call is verified when every compared field matches, a mismatch when one differs (the report shows the column, the expected value and the value there now), and missing when the record isn't there. Changed or cancelled after the call is ambiguous: someone else changed it after the agent's write, and it isn't counted against the agent. Verilays only reads these files. It never calls the agent's tools.
 
 ## Statuses
 
