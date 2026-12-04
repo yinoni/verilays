@@ -64,7 +64,7 @@ class PostgresConnections:
 
 
 def _columns(setup):
-    cols = set(setup.fields_to_compare)
+    cols = set(setup.fields_to_compare) | set(setup.expected)
     if setup.lookup_field:
         cols.update(setup.lookup_field)
     if setup.last_changed:
@@ -151,7 +151,9 @@ def fetch_google_calendar_records(action, setup, limiter, service=None, calendar
         [(column, name)] = setup.lookup_field.items()
         event_id = _answer_value(action, name)
         if normalize(event_id) is None:
-            return []
+            if not setup.find_by_fields:
+                return []  # the comparer reports "no id in the answer"
+            return _find_google_by_fields(action, setup, service, calendar_id, gcal)
         try:
             event = service.events().get(calendarId=calendar_id, eventId=event_id).execute()
         except gcal.HttpError as e:
@@ -161,11 +163,18 @@ def fetch_google_calendar_records(action, setup, limiter, service=None, calendar
         # Keep cancelled events so look-back can report cancelled later.
         return [event_as_record(event)]
 
-    # Field lookup: start + attendee_email (same as the worker's find).
-    start = action.arguments.get(setup.fields_to_compare.get("start", "start"))
-    email = action.arguments.get(setup.fields_to_compare.get("attendee_email", "attendee_email"))
-    if start is None or email is None:
-        return []
+    return _find_google_by_fields(action, setup, service, calendar_id, gcal)
+
+
+def _find_google_by_fields(action, setup, service, calendar_id, gcal):
+    """No event id: find the event by its start and a guest's email (the worker's find)."""
+    compare = setup.fields_to_compare
+    start = action.arguments.get(compare.get("start", "start"))
+    email_argument = compare.get("attendee_email") or compare.get("attendee_emails") or "attendee_email"
+    email = action.arguments.get(email_argument)
+    if normalize(start) is None or normalize(email) is None:
+        # Can't look: "couldn't check", not "missing" counted against the agent.
+        raise ValueError("finding a calendar event without its id needs the call's start and attendee email")
     events = gcal._find_events(service, calendar_id, start, email)
     return [event_as_record(e) for e in events]
 

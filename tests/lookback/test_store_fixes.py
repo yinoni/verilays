@@ -235,3 +235,45 @@ def test_a_lookback_duplicate_is_a_duplicate_in_the_store_report_and_the_mcp_ser
     assert f"duplicate of {str(first)[:8]}" in report(DSN)
     [action] = list_actions(DSN)["actions"]
     assert action["duplicate_of"] == str(first)
+
+
+def test_live_postgres_reads_the_columns_the_setup_expects(clinic, tmp_path):
+    clinic.execute("ALTER TABLE clinic_bookings ADD COLUMN channel text DEFAULT 'agent'")
+    actions, setup = write_live_case(tmp_path)
+    setup.write_text(setup.read_text() + "    expected: {channel: agent}\n")
+
+    report = backfill("--actions", actions, "--setup", setup)
+
+    assert report.splitlines()[0] == "All 3 checked calls passed."
+
+
+def test_a_live_postgres_uuid_id_is_found(db, monkeypatch, tmp_path):
+    db.execute("DROP TABLE IF EXISTS uuid_bookings")
+    db.execute("CREATE TABLE uuid_bookings (id uuid PRIMARY KEY, day date)")
+    db.execute("INSERT INTO uuid_bookings VALUES ('3f2b6a1e-2c4d-4e5f-8a9b-0c1d2e3f4a5b', '2026-11-03')")
+    monkeypatch.setenv("VERILAYS_POSTGRES", DSN)
+    (tmp_path / "a.csv").write_text(
+        "call_id,time,agent,tool,result,day\n"
+        'c1,2026-11-02T10:00:00Z,a,book,"{""id"": ""3f2b6a1e-2c4d-4e5f-8a9b-0c1d2e3f4a5b""}",2026-11-03\n')
+    (tmp_path / "s.yaml").write_text(
+        "tools:\n  book:\n    system: postgres\n    table: uuid_bookings\n    lookup_field: id\n"
+        "    fields_to_compare: [day]\n")
+    try:
+        report = backfill("--actions", tmp_path / "a.csv", "--setup", tmp_path / "s.yaml")
+    finally:
+        db.execute("DROP TABLE uuid_bookings")
+
+    assert report.splitlines()[0] == "The checked call passed."
+
+
+def test_a_live_calendar_lookup_without_what_it_needs_is_unchecked_not_missing(monkeypatch):
+    monkeypatch.setenv("VERILAYS_GOOGLE_CALENDAR", "clinic@group.calendar.google.com")
+    action = Action(call_id="tc1", time="2026-12-01T09:00:00Z", agent="a", tool="book",
+                    arguments={"start": "2026-12-02T08:00:00Z"}, result={})
+    setup = ToolSetup(lookup_field=None, fields_to_compare={"start": "start", "attendee_emails": "email"},
+                      system="google_calendar")
+
+    verdict = check_live(action, setup, RateLimiter(0), google_service=object())
+
+    assert verdict.status == "unchecked"
+    assert "start and attendee email" in verdict.reason
