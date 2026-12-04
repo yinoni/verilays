@@ -1,4 +1,5 @@
 """Load actions or records from a path, picking the reader from the file's shape."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -25,22 +26,34 @@ def _parse_json(text):
         raise FileError(f"the file isn't valid JSON: {e}") from e
 
 
-def _detect_actions_json(data):
+def _platform(data):
+    """"retell", "vapi" or "langfuse" from the export's shape; None for a generic list of actions."""
     sample = data[0] if isinstance(data, list) and data else data
     if not isinstance(sample, dict):
         raise FileError("the JSON actions file must be an object or a list of objects")
     if "transcript_with_tool_calls" in sample:
-        return read_retell_actions(data)
+        return "retell"
     if "messages" in sample and (
         "assistantId" in sample or "assistant_id" in sample or any(
             (m.get("role") in ("tool_calls", "tool_call_result") for m in sample.get("messages") or [])
         )
     ):
-        return read_vapi_actions(data)
+        return "vapi"
     if "input" in sample or sample.get("type") == "TOOL" or (
         isinstance(data, dict) and "data" in data
     ):
-        return read_langfuse_actions(data)
+        return "langfuse"
+    return None
+
+
+_PLATFORM_READERS = {"retell": read_retell_actions, "vapi": read_vapi_actions, "langfuse": read_langfuse_actions}
+
+
+def _detect_actions_json(data):
+    platform = _platform(data)
+    if platform is not None:
+        return _PLATFORM_READERS[platform](data)
+    sample = data[0] if isinstance(data, list) and data else data
     # Generic list of action-shaped objects.
     if {"call_id", "tool"} <= set(sample) or {"tool", "name"} <= set(sample):
         from .types import Action
@@ -78,6 +91,21 @@ def load_actions(path, columns=None):
     if suffix == ".json" or text.lstrip()[:1] in "[{":
         return _detect_actions_json(_parse_json(text))
     return read_actions(text, **overrides)
+
+
+def default_source(path):
+    """Where a run's calls come from, so a rerun recognises them: the platform for a Retell, Vapi or
+    Langfuse export (their call ids are unique), else "file-" and a fingerprint of the file, so two
+    teams' files that both number their calls 1, 2, 3 never share results.
+    """
+    path = Path(path)
+    if path.suffix.lower() not in (".xlsx", ".xlsm"):
+        text = _read_text(path)
+        if path.suffix.lower() == ".json" or text.lstrip()[:1] in "[{":
+            platform = _platform(_parse_json(text))
+            if platform is not None:
+                return platform
+    return "file-" + hashlib.sha256(path.read_bytes()).hexdigest()[:12]
 
 
 def load_records(path):

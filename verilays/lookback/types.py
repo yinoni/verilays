@@ -35,6 +35,11 @@ class ToolSetup:
     # The column with the record's status, and the status a cancelled record has.
     status_column: str | None = None
     cancelled_value: str | None = None
+    # Live check: "postgres", "google_calendar", or a records file (None / "records").
+    system: str | None = None
+    table: str | None = None
+    # system postgres: which database, as the worker names it (VERILAYS_POSTGRES_<DB>); None is the default.
+    db: str | None = None
     # Whether each call of this tool makes its own record, so two calls on one record are a duplicate.
     # None decides from the call: yes when the record's id comes only from the tool's answer (a create),
     # or the record is found by fields; no when the id is one of the arguments (an update or a cancel).

@@ -5,10 +5,11 @@ from psycopg.rows import dict_row
 
 # Column order of the count table; a status not listed here goes at the end.
 # verified_late gets its own column next to verified: the write checked out, just after
-# the deadline, so it is neither a plain verified nor a failure.
+# the deadline, so it is neither a plain verified nor a failure. unchecked is look-back's
+# "couldn't check" (no id in the answer, unreadable result, ...).
 STATUS_ORDER = ["verified", "verified_late", "pending", "mismatch", "missing", "failed", "expired",
-                "check_error", "ambiguous"]
-NEEDS_ATTENTION = ["mismatch", "missing", "failed", "expired", "check_error", "ambiguous"]
+                "check_error", "ambiguous", "unchecked"]
+NEEDS_ATTENTION = ["mismatch", "missing", "failed", "expired", "check_error", "ambiguous", "unchecked"]
 
 
 def report(dsn):
@@ -51,11 +52,27 @@ def _count_table(counts):
     return lines
 
 
+def _lookback_reasons(status, evidence):
+    """A look-back row's reason in look-back's own words: its timing isn't the worker's deadline."""
+    diff = [f"{field}: expected {d['expected']}, got {d['got']}" for field, d in (evidence.get("diff") or {}).items()]
+    reason = evidence.get("reason") or ""
+    notes = [note for note in evidence.get("notes") or [] if note]
+    if status == "mismatch":
+        return (diff or [reason]) + notes
+    if status == "ambiguous":
+        return [f"{reason}: {'; '.join(diff)}" if diff else reason] + notes
+    if status == "verified":
+        return []  # shown only as a duplicate, which the caller adds
+    return [reason or status]
+
+
 def attention_line(row):
     status = row["status"]
     evidence = row["evidence"] or {}
     reasons = []
-    if status == "mismatch" and "diff" in evidence:
+    if row.get("source") is not None:
+        reasons += _lookback_reasons(status, evidence)
+    elif status == "mismatch" and "diff" in evidence:
         reasons += [f"{field}: expected {d['expected']}, got {d['got']}"
                     for field, d in evidence["diff"].items()]
     elif status == "ambiguous" and "diff" in evidence:
@@ -68,6 +85,9 @@ def attention_line(row):
     elif status == "verified_late":
         late_by = datetime.timedelta(seconds=int(evidence.get("late_by_seconds", 0)))
         reasons.append(f"first seen {late_by} after the deadline")
+    elif status == "unchecked":
+        evidence_reason = (evidence or {}).get("reason")
+        reasons.append(evidence_reason or "couldn't check")
     elif status == "expired":
         reasons.append(f"no check succeeded: {row['error']}")
     elif status in ("failed", "check_error"):

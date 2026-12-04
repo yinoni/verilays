@@ -154,7 +154,7 @@ def time_order(action):
     return (0, time)
 
 
-def _mark_duplicates(verdicts):
+def mark_duplicates(verdicts):
     """A later call of a tool that makes one record per call, resolving to a record an earlier call of
     the same tool already resolved to, is its duplicate. Keyed on the record's identity, not its
     position, so it works the same for a records file and for live lookups.
@@ -179,5 +179,5 @@ def run_lookback(actions, records, setups):
                                     no_setup=True))
         else:
             verdicts.append(check_action(action, setup, records))
-    _mark_duplicates(verdicts)
+    mark_duplicates(verdicts)
     return verdicts

@@ -12,7 +12,8 @@ MAX_LIMIT = 500
 # A final verdict can't change any more. verified_late, ambiguous, expired and failed are final when set.
 # verified is final once the deadline passes. missing and mismatch are final once the late deadline
 # passes (as long again after the deadline as the action had before it); before that, a later check
-# can still find the write and make it verified_late.
+# can still find the write and make it verified_late. A look-back row's deadline is its call time, so
+# its verdict is final at once. unchecked is never final: the next look-back run checks it again.
 FINAL = ("(a.status IN ('verified_late', 'ambiguous', 'expired', 'failed')"
          " OR (a.status = 'verified' AND a.deadline_at <= now())"
          " OR (a.status IN ('missing', 'mismatch')"

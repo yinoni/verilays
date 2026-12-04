@@ -97,8 +97,9 @@ def _not_checked(skipped):
     return ", ".join(f"{tool} \u00d7{n}" for tool, n in sorted(tools.items()))
 
 
-def render(verdicts, checked_at):
-    """The report for one look-back run; checked_at is a UTC datetime.
+def render(verdicts, checked_at, source=None):
+    """The report for one look-back run; checked_at is a UTC datetime. source: the name the calls were
+    stored under, when they were.
 
     Calls of tools with no check in the setup are listed once at the end and left out of everything else.
     """
@@ -108,7 +109,11 @@ def render(verdicts, checked_at):
     if verdicts and all(v.status == "verified" and not _needs_attention(v) for v in verdicts):
         lines.append("The checked call passed." if len(verdicts) == 1
                      else f"All {len(verdicts)} checked calls passed.")
-    lines += [_window(verdicts, checked_at), "", "Results per agent", *_table(verdicts)]
+    lines.append(_window(verdicts, checked_at))
+    if source is not None:
+        lines.append(f'Stored under source "{source}": a rerun skips calls already checked'
+                     " (--recheck checks them again).")
+    lines += ["", "Results per agent", *_table(verdicts)]
 
     attention = [verdict for verdict in verdicts if _needs_attention(verdict)]
     if attention:

@@ -14,14 +14,17 @@
         cancelled_value: cancelled             # ...and the value it has then
         one_record_per_call: true              # two calls on one record are a duplicate. Default: yes when
                                                # the id comes only from the answer, no when it's an argument
+        system: postgres                       # optional, look the records up live instead of a file:
+        table: bookings                        # postgres (table, db) or google_calendar; read-only,
+        db: clinic                             # with the worker's variables (VERILAYS_POSTGRES_CLINIC)
 """
 import yaml
 
 from .csv_io import FileError
 from .types import ToolSetup
 
-KEYS = {"system", "table", "lookup_field", "fields_to_compare", "expected", "find_by_fields", "last_changed",
-        "status_column", "cancelled_value", "one_record_per_call"}
+KEYS = {"system", "table", "db", "lookup_field", "fields_to_compare", "expected", "find_by_fields",
+        "last_changed", "status_column", "cancelled_value", "one_record_per_call"}
 
 
 COLUMN_KEYS = {"call_id", "time", "agent", "tool", "result", "ended_at"}
@@ -87,5 +90,8 @@ def read_setup(text):
                                      last_changed=config.get("last_changed"),
                                      status_column=config.get("status_column"),
                                      cancelled_value=config.get("cancelled_value"),
+                                     system=config.get("system"),
+                                     table=config.get("table"),
+                                     db=config.get("db"),
                                      one_record_per_call=config.get("one_record_per_call"))
     return tools
