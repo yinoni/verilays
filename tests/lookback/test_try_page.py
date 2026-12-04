@@ -156,6 +156,13 @@ def test_without_a_lookup_the_form_finds_the_record_by_the_compared_fields(tmp_p
     assert result == {"tools": {"book": {"fields_to_compare": {"start": "start_time"}, "find_by_fields": True}}}
 
 
+def test_a_record_field_named_like_a_javascript_built_in_is_an_ordinary_field(tmp_path):
+    result = form(state(lookup=("__proto__", "booking_id"), compare=[("constructor", "start_time")]), tmp_path=tmp_path)
+
+    assert result == {"tools": {"book": {"fields_to_compare": {"constructor": "start_time"},
+                                         "lookup_field": {"__proto__": "booking_id"}}}}
+
+
 @pytest.mark.parametrize("bad, error", [
     (state(compare=[("start", "")]), "choose both sides of each field to compare"),
     (state(compare=[("start", "a"), ("start", "b")]), "start is compared twice"),

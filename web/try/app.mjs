@@ -82,7 +82,8 @@ async function proposeNow() {
     paths.records = await engine.put("records", files.records.name, files.records.bytes);
   } catch (error) {
     paths.actions = paths.records = null;
-    notice($("file-error"), `Couldn't open the files: ${error.message || error}.`);
+    const last = String(error.message || error).trim().split("\n").pop(); // a Python error's last line
+    notice($("file-error"), `Couldn't open the files: ${last}.`);
     return;
   }
   const proposal = engine.propose(paths.actions, paths.records);
