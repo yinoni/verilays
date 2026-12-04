@@ -1,10 +1,21 @@
 """Light normalisation: values that mean the same compare equal, and values that don't stay apart."""
-from verilays.lookback.normalize import same
+import uuid
+from datetime import date
+
+from verilays.lookback.normalize import LEADING_ZERO_LOST, same
 
 
-def test_a_leading_zero_that_matters_keeps_two_phone_numbers_apart():
-    assert same("0501234567", "501234567")[0] is False
-    assert same("007", 7)[0] is False
+def test_a_leading_zero_is_kept_as_text_but_matches_a_number_that_lost_it_with_a_note():
+    # A spreadsheet stores 0501234567 as the number 501234567: still the same phone, and the report says how.
+    assert same("0501234567", 501234567) == (True, LEADING_ZERO_LOST)
+    assert same("0501234567", "0501234568")[0] is False
+
+
+def test_database_types_compare_by_their_text():
+    booking = uuid.UUID("3f2b6a1e-2c4d-4e5f-8a9b-0c1d2e3f4a5b")
+    assert same(str(booking), booking)[0] is True
+    assert same("2026-11-03", date(2026, 11, 3))[0] is True
+    assert same("2026-11-04", date(2026, 11, 3))[0] is False
 
 
 def test_a_leading_zero_is_still_kept_when_both_sides_have_it():

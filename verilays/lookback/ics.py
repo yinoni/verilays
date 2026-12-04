@@ -44,18 +44,47 @@ def _parse_dt(value, tzid=None):
     return value
 
 
+def _split_outside_quotes(text, separator, maxsplit=-1):
+    """Split on separator, except inside double quotes: CN="Cohen: Dana" holds a colon."""
+    parts, current, quoted = [], [], False
+    for ch in text:
+        if ch == '"':
+            quoted = not quoted
+        if ch == separator and not quoted and (maxsplit < 0 or len(parts) < maxsplit):
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current))
+    return parts
+
+
 def _param_value(line):
     """ATTENDEE;CN=Dana:mailto:x@y.com → (params dict, value)."""
-    if ":" not in line:
+    split = _split_outside_quotes(line, ":", maxsplit=1)
+    if len(split) == 1:
         return {}, line
-    meta, value = line.split(":", 1)
+    meta, value = split
     params = {}
-    if ";" in meta:
-        for part in meta.split(";")[1:]:
-            if "=" in part:
-                k, v = part.split("=", 1)
-                params[k.upper()] = v
+    for part in _split_outside_quotes(meta, ";")[1:]:
+        if "=" in part:
+            k, v = part.split("=", 1)
+            params[k.upper()] = v.strip('"')
     return params, value
+
+
+def _text(value):
+    """An ICS TEXT value as written by a person: "Cut\\, wash" is "Cut, wash"."""
+    out, i = [], 0
+    while i < len(value):
+        if value[i] == "\\" and i + 1 < len(value):
+            nxt = value[i + 1]
+            out.append("\n" if nxt in "nN" else nxt)
+            i += 2
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
 
 
 def read_ics_records(text):
@@ -87,10 +116,10 @@ def read_ics_records(text):
         elif upper.startswith("DTEND"):
             params, value = _param_value(line)
             current["end"] = _parse_dt(value, params.get("TZID"))
-        elif upper.startswith("SUMMARY:"):
-            current["title"] = line.split(":", 1)[1]
+        elif upper.startswith("SUMMARY"):
+            current["title"] = _text(_param_value(line)[1])
         elif upper.startswith("STATUS:"):
-            current["status"] = line.split(":", 1)[1]
+            current["status"] = line.split(":", 1)[1].strip()
         elif upper.startswith("LAST-MODIFIED"):
             _, value = _param_value(line)
             current["last_modified"] = _parse_dt(value)
