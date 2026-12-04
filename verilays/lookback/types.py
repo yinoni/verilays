@@ -17,6 +17,8 @@ class Action:
     trace_id: str = ""
     # When the call ended, if the export says (a phone call's end): the agent's own write lands before it.
     ended_at: str | None = None
+    # Why the call couldn't be fetched from the platform; such an action is unchecked with this reason.
+    fetch_error: str | None = None
 
 
 @dataclass(frozen=True)

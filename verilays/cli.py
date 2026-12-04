@@ -72,9 +72,43 @@ def mcp_server():
     serve(os.environ["VERILAYS_DSN"])
 
 
+def _pull_options(command):
+    for option in reversed([
+        click.option("--from", "platform", type=click.Choice(["retell", "vapi", "langfuse"]),
+                      help="Pull past calls straight from the platform with the team's own key (instead of "
+                           "--actions). Keys: RETELL_API_KEY, VAPI_API_KEY, or LANGFUSE_PUBLIC_KEY + "
+                           "LANGFUSE_SECRET_KEY (+ LANGFUSE_BASE_URL)."),
+        click.option("--since", default="7d", show_default=True,
+                     help="With --from: the window's start, a duration back from now (7d, 12h) or an ISO time."),
+        click.option("--until", default=None, help="With --from: the window's end, an ISO time. Default: now."),
+        click.option("--agent", "agents", multiple=True,
+                     help="With --from retell/vapi: only this agent's (assistant's) calls. Repeatable."),
+        click.option("--tool", "tools", multiple=True, help="With --from: only this tool's calls. Repeatable."),
+        click.option("--sample", default="50", show_default=True,
+                     help="With --from: the latest N calls (Langfuse: N tool calls per tool), or all."),
+    ]):
+        command = option(command)
+    return command
+
+
+def _pull(platform, since, until, agents, tools, sample, rate):
+    from verilays.lookback import pull
+    from verilays.lookback.live import RateLimiter
+
+    try:
+        since_at = pull.parse_moment(since)
+        until_at = pull.parse_moment(until) if until else None
+        return pull.pull(platform, since_at, until_at, agents=agents, tools=tools,
+                         sample=pull.parse_sample(sample), limiter=RateLimiter(rate))
+    except pull.PullError as e:
+        raise click.ClickException(str(e))
+
+
 @main.command()
-@click.option("--actions", "actions_path", required=True, type=click.Path(exists=True, dir_okay=False),
-              help="Past calls: CSV/Excel, or a Retell / Vapi / Langfuse JSON export.")
+@click.option("--actions", "actions_path", required=False, default=None,
+              type=click.Path(exists=True, dir_okay=False),
+              help="Past calls: CSV/Excel, or a Retell / Vapi / Langfuse JSON export. Or use --from.")
+@_pull_options
 @click.option("--records", "records_path", required=False, default=None,
               type=click.Path(exists=True, dir_okay=False),
               help="Records as they are now: CSV/Excel, JSON, or a Google Calendar .ics export. "
@@ -88,27 +122,38 @@ def mcp_server():
 @click.option("--recheck", is_flag=True, default=False,
               help="Re-check actions that already have a final look-back verdict in the store.")
 @click.option("--rate", "rate", type=float, default=5.0,
-              help="Max live lookups per second (postgres / google_calendar). Default 5.")
-def backfill(actions_path, records_path, setup_path, source, recheck, rate):
+              help="Max requests per second to the platform (--from) and to live systems. Default 5.")
+@click.option("--no-langfuse-scores", is_flag=True, default=False,
+              help="With --from langfuse: don't send the verdicts back to Langfuse as the verilays score.")
+def backfill(actions_path, platform, since, until, agents, tools, sample, records_path, setup_path, source,
+             recheck, rate, no_langfuse_scores):
     """Check past calls from files or live systems. Only reads; never calls the agent's tools."""
     import datetime
 
     from verilays import lookback
-    from verilays.lookback.compare import check_action, mark_duplicates
+    from verilays.lookback.compare import check_action, fetch_failed, mark_duplicates
     from verilays.lookback.live import PostgresConnections, RateLimiter, check_live
     from verilays.lookback.persist import persist_verdicts, should_check, verdict_from_row
     from verilays.lookback.types import Verdict
     from verilays.store import find_lookback_action
 
+    if (actions_path is None) == (platform is None):
+        raise click.UsageError("pass --actions FILE or --from retell|vapi|langfuse (one of them)")
+
     setup_text = None
     if setup_path is not None:
         with open(setup_path, encoding="utf-8") as f:
             setup_text = f.read()
-    try:
-        columns = lookback.read_columns(setup_text) if setup_text is not None else {}
-        actions = lookback.load_actions(actions_path, columns=columns)
-    except lookback.FileError as e:
-        raise click.ClickException(str(e))
+    pulled = None
+    if platform is not None:
+        pulled = _pull(platform, since, until, agents, tools, sample, rate)
+        actions = pulled.actions
+    else:
+        try:
+            columns = lookback.read_columns(setup_text) if setup_text is not None else {}
+            actions = lookback.load_actions(actions_path, columns=columns)
+        except lookback.FileError as e:
+            raise click.ClickException(str(e))
 
     if setup_text is None:
         if records_path is None:
@@ -117,7 +162,7 @@ def backfill(actions_path, records_path, setup_path, source, recheck, rate):
             records = lookback.load_records(records_path)
         except lookback.FileError as e:
             raise click.ClickException(str(e))
-        click.echo(lookback.render_draft(actions, records))
+        click.echo(lookback.render_draft([a for a in actions if not a.fetch_error], records))
         return
 
     try:
@@ -141,7 +186,7 @@ def backfill(actions_path, records_path, setup_path, source, recheck, rate):
         verilays.init(dsn)
 
     if source is None:
-        source = lookback.default_source(actions_path)
+        source = platform or lookback.default_source(actions_path)
 
     checked_at = datetime.datetime.now(datetime.timezone.utc)
     limiter = RateLimiter(rate)
@@ -149,6 +194,9 @@ def backfill(actions_path, records_path, setup_path, source, recheck, rate):
     verdicts = []
     try:
         for action in actions:
+            if action.fetch_error:
+                verdicts.append(fetch_failed(action))
+                continue
             setup = setups.get(action.tool)
             if setup is None:
                 # Listed once in the report, never stored: there's nothing to check again later.
@@ -176,4 +224,54 @@ def backfill(actions_path, records_path, setup_path, source, recheck, rate):
         counts = persist_verdicts(dsn, source, verdicts, setups, checked_at, recheck=recheck)
         click.echo(f"Store ({source}): wrote {counts['written']}, skipped {counts['skipped']}.", err=True)
 
-    click.echo(lookback.render(verdicts, checked_at, source=source if dsn else None))
+    if platform == "langfuse" and not no_langfuse_scores:
+        _send_langfuse_scores(verdicts)
+
+    click.echo(lookback.render(verdicts, checked_at, source=source if dsn else None, pulled=pulled))
+
+
+def _send_langfuse_scores(verdicts):
+    """The verdicts back on the Langfuse tool calls as the verilays score. A failure warns, never stops."""
+    from verilays.lookback.pull import send_langfuse_scores
+
+    try:
+        sent = send_langfuse_scores(verdicts)
+    except ImportError:
+        click.echo("Not sent to Langfuse: install the langfuse extra (pip install \"verilays[langfuse]\") to "
+                   "see the verdicts as scores there.", err=True)
+        return
+    except Exception as e:  # the report matters more than the scores: say so and carry on
+        click.echo(f"Couldn't send the verdicts to Langfuse: {e}", err=True)
+        return
+    click.echo(f"Langfuse: sent {sent} verdicts as the verilays score.", err=True)
+
+
+@main.command("pull")
+@_pull_options
+@click.option("--setup", "setup_path", required=True, type=click.Path(exists=True, dir_okay=False),
+              help="YAML: which tools are checked and which fields compared; only those go in the file.")
+@click.option("--out", "out_path", required=True, type=click.Path(dir_okay=False, writable=True),
+              help="Where to write the actions CSV.")
+@click.option("--rate", "rate", type=float, default=5.0, help="Max requests per second. Default 5.")
+def pull_command(platform, since, until, agents, tools, sample, setup_path, out_path, rate):
+    """Write a lean actions file: only the tools the setup checks and the fields it compares.
+    Send it instead of a key; `verilays backfill --actions FILE` reads it back.
+    """
+    from verilays import lookback
+    from verilays.lookback.pull import lean_csv
+
+    if platform is None:
+        raise click.UsageError("pass --from retell|vapi|langfuse")
+    with open(setup_path, encoding="utf-8") as f:
+        try:
+            setups = lookback.read_setup(f.read())
+        except lookback.FileError as e:
+            raise click.ClickException(str(e))
+    pulled = _pull(platform, since, until, agents, tools, sample, rate)
+    text, rows = lean_csv(pulled.actions, setups)
+    with open(out_path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    click.echo(pulled.summary(), err=True)
+    failed = sum(1 for action in pulled.actions if action.fetch_error)
+    click.echo(f"Wrote {rows} tool calls to {out_path}"
+               + (f" ({failed} calls couldn't be fetched and aren't in it)." if failed else "."), err=True)

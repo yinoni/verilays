@@ -100,7 +100,8 @@ def persist_verdicts(dsn, source, verdicts, setups, checked_at, recheck=False):
     written = skipped = 0
     duplicates = []
     for verdict in verdicts:
-        if verdict.no_setup:
+        # A call that couldn't be fetched isn't stored, so the next run tries it again.
+        if verdict.no_setup or verdict.action.fetch_error:
             continue
         action = verdict.action
         existing = find_lookback_action(dsn, source, action.call_id)

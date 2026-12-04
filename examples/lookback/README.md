@@ -123,3 +123,51 @@ The stored results show up in the usual report too, the duplicate included:
 ```bash
 VERILAYS_DSN=postgresql://verilays:verilays@localhost:55432/verilays uv run verilays report
 ```
+
+## 5. Pull straight from Retell, Vapi or Langfuse
+
+A real team skips the export: `--from retell` (or `vapi`, `langfuse`) lists the calls in a window with
+the team's own key and fetches each one. To try it without an account, start a fake of all three that
+serves the same week of calls:
+
+```bash
+uv run python examples/lookback/fake_platforms.py
+```
+
+It prints `export ...` lines. Paste them into a second terminal (from the repository's root), then run:
+
+```bash
+uv run verilays backfill --from retell --since 2026-12-01 --until 2026-12-10 --records examples/lookback/calendar.ics --setup examples/lookback/setup.yaml
+```
+
+The report is the one from step 2, with a first line that says what was pulled:
+`Pulled from Retell, 2026-12-01T00:00:00Z to 2026-12-10T00:00:00Z: checked all 8 calls.`
+Try `--from vapi` and `--from langfuse` too: the same verdicts.
+
+Things to try:
+
+| Run | Expected result |
+|---|---|
+| add `--sample 3` | only the 3 latest calls are fetched: `checked the latest 3 of 8 calls` |
+| change to `--since 2026-12-08` | calls of 7 December are left out: `checked all 5 calls` |
+| restart the fake with `--fail call_03` | `call_03  couldn't fetch the call: HTTP 500 ...` under "Couldn't check", the rest checked |
+| `export RETELL_API_KEY=bad` | stops with `Retell refused the key` |
+| `--from langfuse` | also prints `Langfuse: sent 9 verdicts as the verilays score.` (or how to install the langfuse extra); the fake doesn't keep them. `--no-langfuse-scores` sends none |
+
+With a real key, it reads the last 7 days by default (`--since 7d`) and the latest 50 calls
+(`--sample 50`, or `all`), at most 5 requests a second (`--rate`).
+
+### A file instead of a key
+
+A team that would rather not hand over a key can run `verilays pull` themselves and send the file. It
+holds only the tools the setup checks and only the fields it compares: here no patient names.
+
+```bash
+uv run verilays pull --from retell --since 2026-12-01 --until 2026-12-10 --setup examples/lookback/setup.yaml --out lean.csv
+```
+
+```bash
+uv run verilays backfill --actions lean.csv --records examples/lookback/calendar.ics --setup examples/lookback/setup.yaml
+```
+
+Same verdicts again.

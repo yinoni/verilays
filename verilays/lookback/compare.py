@@ -23,6 +23,8 @@ def _expected_values(action, setup):
 
 
 def check_action(action, setup, records):
+    if action.fetch_error:
+        return fetch_failed(action)
     if not action.result_readable:
         return Verdict(action, "unchecked", "the result wasn't readable")
     value = None
@@ -169,12 +171,18 @@ def mark_duplicates(verdicts):
             first[verdict.record_key] = verdict
 
 
+def fetch_failed(action):
+    return Verdict(action, "unchecked", f"couldn't fetch the call: {action.fetch_error}")
+
+
 def run_lookback(actions, records, setups):
     """One Verdict per action, in the actions' order."""
     verdicts = []
     for action in actions:
         setup = setups.get(action.tool)
-        if setup is None:
+        if action.fetch_error:
+            verdicts.append(fetch_failed(action))
+        elif setup is None:
             verdicts.append(Verdict(action, "unchecked", f"the setup has no check for {action.tool}",
                                     no_setup=True))
         else:
