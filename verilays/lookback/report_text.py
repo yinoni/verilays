@@ -97,9 +97,9 @@ def _not_checked(skipped):
     return ", ".join(f"{tool} \u00d7{n}" for tool, n in sorted(tools.items()))
 
 
-def render(verdicts, checked_at, source=None):
+def render(verdicts, checked_at, source=None, pulled=None):
     """The report for one look-back run; checked_at is a UTC datetime. source: the name the calls were
-    stored under, when they were.
+    stored under, when they were. pulled: what was pulled from a platform (window, n of N), when it was.
 
     Calls of tools with no check in the setup are listed once at the end and left out of everything else.
     """
@@ -109,6 +109,8 @@ def render(verdicts, checked_at, source=None):
     if verdicts and all(v.status == "verified" and not _needs_attention(v) for v in verdicts):
         lines.append("The checked call passed." if len(verdicts) == 1
                      else f"All {len(verdicts)} checked calls passed.")
+    if pulled is not None:
+        lines.append(pulled.summary())
     lines.append(_window(verdicts, checked_at))
     if source is not None:
         lines.append(f'Stored under source "{source}": a rerun skips calls already checked'
@@ -138,5 +140,9 @@ def render(verdicts, checked_at, source=None):
     lines += ["", _sample_sentence(len(attention), len(judged))]
     if skipped:
         lines += ["", f"Not checked (no setup for these tools): {_not_checked(skipped)}"]
-    lines += ["", "Verilays only read these files. It never called the agent's tools."]
+    if pulled is not None:
+        lines += ["", f"Verilays only read calls from {pulled.platform.capitalize()} and the records."
+                      " It never called the agent's tools."]
+    else:
+        lines += ["", "Verilays only read these files. It never called the agent's tools."]
     return "\n".join(lines)

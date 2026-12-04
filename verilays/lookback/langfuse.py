@@ -3,6 +3,13 @@ from .types import Action
 
 
 def _as_dict(value):
+    """A dict as is; a JSON object in a string (the API sends input and output as text) parsed."""
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        import json
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
     return value if isinstance(value, dict) else {}
 
 
