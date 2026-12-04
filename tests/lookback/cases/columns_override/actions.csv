@@ -1,0 +1,2 @@
+span,called_on,bot,function_name,response,start_time,email
+s-1,2026-11-02T10:00:00Z,receptionist,create_booking,"{""booking_id"": 1}",2026-11-03T10:00:00Z,dana@example.com

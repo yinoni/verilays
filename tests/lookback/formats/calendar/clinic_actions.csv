@@ -1,0 +1,4 @@
+call_id,time,agent,tool,result,start_time,email
+c1,2026-12-01T09:00:00Z,receptionist,create_booking,"{""event_id"": ""abc123""}",2026-12-02T08:00:00Z,dana@example.com
+c2,2026-12-01T10:00:00Z,receptionist,create_booking,"{""event_id"": ""def456""}",2026-12-03T10:00:00Z,omer@example.com
+c3,2026-12-01T11:00:00Z,receptionist,create_booking,"{""event_id"": ""ghi789""}",2026-12-04T09:00:00Z,lior@example.com

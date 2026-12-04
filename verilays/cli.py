@@ -74,25 +74,33 @@ def mcp_server():
 
 @main.command()
 @click.option("--actions", "actions_path", required=True, type=click.Path(exists=True, dir_okay=False),
-              help="CSV of past calls: call_id, time, agent, tool, result (JSON), then the tool's arguments.")
+              help="Past calls: CSV/Excel, or a Retell / Vapi / Langfuse JSON export.")
 @click.option("--records", "records_path", required=True, type=click.Path(exists=True, dir_okay=False),
-              help="CSV of the system's records as they are now, one per row.")
-@click.option("--setup", "setup_path", required=True, type=click.Path(exists=True, dir_okay=False),
-              help="YAML: how each tool's calls are checked (lookup_field, fields_to_compare, ...).")
+              help="Records as they are now: CSV/Excel, JSON, or a Google Calendar .ics export.")
+@click.option("--setup", "setup_path", required=False, default=None,
+              type=click.Path(exists=True, dir_okay=False),
+              help="YAML: how each tool's calls are checked. Without it, prints the tools found and a draft setup.")
 def backfill(actions_path, records_path, setup_path):
     """Check past calls from files: which of them really happened. Only reads the files."""
     import datetime
 
     from verilays import lookback
 
-    def read(path):
-        with open(path, encoding="utf-8-sig", newline="") as f:
-            return f.read()
-
+    setup_text = None
+    if setup_path is not None:
+        with open(setup_path, encoding="utf-8") as f:
+            setup_text = f.read()
     try:
-        actions = lookback.read_actions(read(actions_path))
-        records = lookback.read_records(read(records_path))
-        setups = lookback.read_setup(read(setup_path))
+        columns = lookback.read_columns(setup_text) if setup_text is not None else {}
+        actions = lookback.load_actions(actions_path, columns=columns)
+        records = lookback.load_records(records_path)
+    except lookback.FileError as e:
+        raise click.ClickException(str(e))
+    if setup_text is None:
+        click.echo(lookback.render_draft(actions, records))
+        return
+    try:
+        setups = lookback.read_setup(setup_text)
     except lookback.FileError as e:
         raise click.ClickException(str(e))
     checked_at = datetime.datetime.now(datetime.timezone.utc)

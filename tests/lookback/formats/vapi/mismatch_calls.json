@@ -1,0 +1,28 @@
+[
+  {
+    "id": "vapi_call_1",
+    "assistantId": "asst_reception",
+    "createdAt": "2026-11-02T10:00:00.000Z",
+    "messages": [
+      {
+        "role": "tool_calls",
+        "toolCalls": [
+          {
+            "id": "call_tool_1",
+            "type": "function",
+            "function": {
+              "name": "create_booking",
+              "arguments": "{\"start_time\": \"2026-11-03T10:00:00Z\", \"email\": \"dana@example.com\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool_call_result",
+        "toolCallId": "call_tool_1",
+        "name": "create_booking",
+        "result": "{\"booking_id\": 7}"
+      }
+    ]
+  }
+]

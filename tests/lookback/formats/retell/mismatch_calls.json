@@ -1,0 +1,20 @@
+[
+  {
+    "call_id": "call_abc",
+    "agent_id": "agent_reception",
+    "start_timestamp": 1762077600000,
+    "transcript_with_tool_calls": [
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_1",
+        "name": "create_booking",
+        "arguments": "{\"start_time\": \"2026-11-03T10:00:00Z\", \"email\": \"dana@example.com\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_1",
+        "content": "{\"booking_id\": 7}"
+      }
+    ]
+  }
+]

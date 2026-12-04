@@ -1,0 +1,7 @@
+tools:
+  create_booking:
+    lookup_field: {id: event_id}
+    fields_to_compare: {start: start_time, attendee_emails: email}
+    last_changed: last_modified
+    status_column: status
+    cancelled_value: CANCELLED
