@@ -6,6 +6,8 @@ from datetime import datetime, time
 from decimal import Decimal, InvalidOperation
 
 _NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)")
+# "0501234567" or "007": a phone number or an id, where the leading zero matters. "0" and "0.5" are numbers.
+_LEADING_ZERO = re.compile(r"[+-]?0\d")
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 _TIME = re.compile(r"\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?")
@@ -37,7 +39,8 @@ def _time_of_day(text):
 
 
 def normalize(value):
-    """The value as it's compared: trimmed text (None when empty), lowercase emails, numbers as Decimal,
+    """The value as it's compared: trimmed text (None when empty), lowercase emails, numbers as Decimal
+    (text when it starts with a 0 that matters, like a phone number),
     date-times as datetime and times of day as time.
     """
     if value is None or isinstance(value, bool):
@@ -49,7 +52,7 @@ def normalize(value):
     value = value.strip()
     if not value:
         return None
-    if _NUMBER.fullmatch(value):
+    if _NUMBER.fullmatch(value) and not _LEADING_ZERO.match(value):
         try:
             return Decimal(value)
         except InvalidOperation:

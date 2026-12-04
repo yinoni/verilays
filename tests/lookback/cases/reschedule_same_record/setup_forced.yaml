@@ -1,0 +1,11 @@
+tools:
+  create_booking:
+    lookup_field: {id: booking_id}
+    fields_to_compare: [start_time, email]
+  reschedule_booking:
+    lookup_field: {id: booking_id}
+    one_record_per_call: true
+    fields_to_compare: [start_time, email]
+  cancel_booking:
+    lookup_field: {id: booking_id}
+    fields_to_compare: {}

@@ -31,6 +31,10 @@ class ToolSetup:
     # The column with the record's status, and the status a cancelled record has.
     status_column: str | None = None
     cancelled_value: str | None = None
+    # Whether each call of this tool makes its own record, so two calls on one record are a duplicate.
+    # None decides from the call: yes when the record's id comes only from the tool's answer (a create),
+    # or the record is found by fields; no when the id is one of the arguments (an update or a cancel).
+    one_record_per_call: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -60,3 +64,7 @@ class Verdict:
     duplicate_of: str | None = None
     # Index of the record in the records table, when exactly one was found.
     record_index: int | None = None
+    # (tool, the record's identity) when this call makes its own record; two calls with one key are duplicates.
+    record_key: tuple | None = None
+    # True when the setup has no check for this tool: listed once, left out of the counts.
+    no_setup: bool = False
