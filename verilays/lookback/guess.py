@@ -1,7 +1,8 @@
 """Guess a setup from actions + records: which answer field is the id, which arguments match columns."""
 from collections import Counter, defaultdict
+from datetime import datetime, timezone
 
-from .normalize import same
+from .normalize import normalize, same
 
 # A lookup must hit exactly one records column for at least this share of sampled actions.
 LOOKUP_BAR = 0.5
@@ -37,11 +38,38 @@ def _value(action, source, name):
     return action.arguments.get(name)
 
 
-def _guess_lookup(actions, records):
+def _index_keys(value):
+    """The keys a value is filed under in a column index: one per item for a list (an event's attendees).
+    Instants are filed in UTC, so one instant written in two timezones is one key.
+    """
+    items = value if isinstance(value, (list, tuple)) else [value]
+    keys = []
+    for item in items:
+        item = normalize(item)
+        if item is None:
+            continue
+        if isinstance(item, datetime) and item.tzinfo is not None:
+            item = item.astimezone(timezone.utc)
+        keys.append((type(item).__name__, str(item)))
+    return keys
+
+
+def _column_index(records):
+    """{column: {key: [record indexes]}}, built once, so each lookup is a dict hit and not a scan."""
+    index = defaultdict(lambda: defaultdict(list))
+    for i, record in enumerate(records):
+        for column, cell in record.items():
+            for key in _index_keys(cell):
+                index[column][key].append(i)
+    return index
+
+
+def _guess_lookup(actions, records, index=None):
     """(lookup_field dict or None, matched_count, sampled_count, matched action→record index)."""
     sample = actions[:SAMPLE]
     if not sample or not records:
         return None, 0, 0, {}
+    index = index if index is not None else _column_index(records)
 
     # For each (source, name), which records column holds its values uniquely most often?
     best = None
@@ -49,22 +77,17 @@ def _guess_lookup(actions, records):
         column_hits = Counter()
         matched = {}
         for action in sample:
-            value = _value(action, source, name)
-            if value is None or value == "":
+            keys = _index_keys(_value(action, source, name))
+            if len(keys) != 1:
                 continue
-            hits = [i for i, record in enumerate(records)
-                    for column, cell in record.items()
-                    if same(value, cell)[0]]
-            # Prefer values that appear in exactly one cell across exactly one column.
-            unique_cols = []
-            for column in records[0]:
-                col_hits = [i for i, record in enumerate(records) if same(value, record.get(column))[0]]
-                if len(col_hits) == 1:
-                    unique_cols.append((column, col_hits[0]))
+            [key] = keys
+            # Prefer values that appear in exactly one record of exactly one column.
+            unique_cols = [(column, hits[0]) for column, by_key in index.items()
+                           if len(hits := by_key.get(key, ())) == 1]
             if len(unique_cols) == 1:
-                column, index = unique_cols[0]
+                column, record_index = unique_cols[0]
                 column_hits[column] += 1
-                matched[id(action)] = index
+                matched[id(action)] = record_index
         if not column_hits:
             continue
         column, hits = column_hits.most_common(1)[0]
@@ -112,10 +135,11 @@ def _guess_meta(records):
         if lower in ("last_changed", "last_modified", "updated_at", "updated", "modified"):
             meta["last_changed"] = column
         if lower in ("status", "event_status", "state"):
-            meta["status_column"] = column
+            # A status column is only usable with the value that means cancelled: the setup needs both.
             values = {str(r.get(column, "")).lower() for r in records}
             for cancelled in ("cancelled", "canceled", "deleted"):
                 if cancelled in values:
+                    meta["status_column"] = column
                     meta["cancelled_value"] = next(
                         str(r.get(column)) for r in records
                         if str(r.get(column, "")).lower() == cancelled
@@ -132,8 +156,9 @@ def draft_setup(actions, records):
 
     tools = {}
     match_counts = {}
+    index = _column_index(records)
     for tool, group in by_tool.items():
-        lookup, hits, n, matched = _guess_lookup(group, records)
+        lookup, hits, n, matched = _guess_lookup(group, records, index)
         if lookup is None:
             continue
         compare = _guess_compare(group, records, matched)

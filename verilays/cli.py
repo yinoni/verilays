@@ -86,17 +86,21 @@ def backfill(actions_path, records_path, setup_path):
 
     from verilays import lookback
 
+    setup_text = None
+    if setup_path is not None:
+        with open(setup_path, encoding="utf-8") as f:
+            setup_text = f.read()
     try:
-        actions = lookback.load_actions(actions_path)
+        columns = lookback.read_columns(setup_text) if setup_text is not None else {}
+        actions = lookback.load_actions(actions_path, columns=columns)
         records = lookback.load_records(records_path)
     except lookback.FileError as e:
         raise click.ClickException(str(e))
-    if setup_path is None:
+    if setup_text is None:
         click.echo(lookback.render_draft(actions, records))
         return
     try:
-        with open(setup_path, encoding="utf-8") as f:
-            setups = lookback.read_setup(f.read())
+        setups = lookback.read_setup(setup_text)
     except lookback.FileError as e:
         raise click.ClickException(str(e))
     checked_at = datetime.datetime.now(datetime.timezone.utc)

@@ -66,18 +66,18 @@ def _detect_actions_json(data):
                     "(expected Retell, Vapi, Langfuse, or a generic actions CSV/JSON)")
 
 
-def load_actions(path, tool_column=None, call_id_column=None, time_column=None, agent_column=None):
+def load_actions(path, columns=None):
+    """columns: the setup's {call_id, time, agent, tool, result: column name} for tables (CSV, Excel)."""
     path = Path(path)
     suffix = path.suffix.lower()
+    overrides = {f"{name}_column": column for name, column in (columns or {}).items()}
     if suffix in (".xlsx", ".xlsm"):
         from .excel_io import read_excel_actions
-        return read_excel_actions(path)
+        return read_excel_actions(path, **overrides)
     text = _read_text(path)
     if suffix == ".json" or text.lstrip()[:1] in "[{":
         return _detect_actions_json(_parse_json(text))
-    # CSV / generic table — allow renaming the reserved columns from the setup later via kwargs.
-    return read_actions(text, tool_column=tool_column, call_id_column=call_id_column,
-                        time_column=time_column, agent_column=agent_column)
+    return read_actions(text, **overrides)
 
 
 def load_records(path):

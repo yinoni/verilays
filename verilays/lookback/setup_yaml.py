@@ -1,5 +1,8 @@
 """The YAML setup: how each tool's calls are checked, in the decorator's words.
 
+    columns:                                   # optional: the actions table's own column names
+      tool: function_name                      # call_id, time, agent, tool, result
+      time: called_at
     tools:
       create_booking:
         lookup_field: {id: booking_id}         # column: the answer's (or argument's) name; or just "id"
@@ -19,6 +22,27 @@ from .types import ToolSetup
 
 KEYS = {"system", "table", "lookup_field", "fields_to_compare", "expected", "find_by_fields", "last_changed",
         "status_column", "cancelled_value", "one_record_per_call"}
+
+
+COLUMN_KEYS = {"call_id", "time", "agent", "tool", "result"}
+
+
+def read_columns(text):
+    """The setup's `columns:` mapping, {call_id/time/agent/tool/result: the actions table's column}."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise FileError(f"the setup isn't valid YAML: {e}")
+    columns = (data or {}).get("columns") if isinstance(data, dict) else None
+    if columns is None:
+        return {}
+    if not isinstance(columns, dict):
+        raise FileError("the setup's `columns:` must be a mapping, e.g. tool: function_name")
+    unknown = set(columns) - COLUMN_KEYS
+    if unknown:
+        raise FileError(f"columns: unknown keys {', '.join(sorted(map(str, unknown)))}"
+                        f" (use {', '.join(sorted(COLUMN_KEYS))})")
+    return {str(name): str(column) for name, column in columns.items()}
 
 
 def by_column(names):

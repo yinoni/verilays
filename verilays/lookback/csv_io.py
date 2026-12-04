@@ -12,13 +12,15 @@ from .types import Action
 
 ACTION_COLUMNS = ("call_id", "time", "agent", "tool", "result")
 
-# Header aliases → canonical name when the setup doesn't override.
+# Header aliases → canonical name when the setup doesn't override and no column has the exact name.
+# Never names a booking argument is likely to have (start, start_time, id, name): a sheet with a
+# start_time argument would lose it to the call's time.
 _ALIASES = {
-    "call_id": {"call_id", "callid", "tool_call_id", "toolcallid", "span_id", "observation_id", "id"},
-    "time": {"time", "timestamp", "start_time", "starttime", "created_at", "createdat", "start"},
-    "agent": {"agent", "agent_id", "agentid", "assistant", "assistant_id", "assistantid", "trace_id"},
-    "tool": {"tool", "tool_name", "toolname", "name", "action", "action_type"},
-    "result": {"result", "output", "answer", "return"},
+    "call_id": {"callid", "tool_call_id", "toolcallid", "span_id", "observation_id"},
+    "time": {"timestamp", "created_at", "createdat", "called_at", "calledat"},
+    "agent": {"agent_id", "agentid", "assistant", "assistant_id", "assistantid"},
+    "tool": {"tool_name", "toolname", "action", "action_type"},
+    "result": {"output", "answer", "return"},
 }
 
 
@@ -35,9 +37,12 @@ def _guess_column(fieldnames, canonical, override):
         if override not in fieldnames:
             raise FileError(f"the actions CSV has no {override!r} column")
         return override
+    for name in fieldnames:
+        if _norm(name) == canonical:
+            return name
     aliases = _ALIASES[canonical]
     for name in fieldnames:
-        if _norm(name) in aliases or name.lower() in aliases:
+        if _norm(name) in aliases:
             return name
     return None
 
@@ -46,7 +51,8 @@ def _rows(text):
     return list(csv.DictReader(io.StringIO(text)))
 
 
-def read_actions(text, tool_column=None, call_id_column=None, time_column=None, agent_column=None):
+def read_actions(text, tool_column=None, call_id_column=None, time_column=None, agent_column=None,
+                 result_column=None):
     reader = csv.DictReader(io.StringIO(text))
     fieldnames = list(reader.fieldnames or [])
     if not fieldnames:
@@ -56,7 +62,7 @@ def read_actions(text, tool_column=None, call_id_column=None, time_column=None, 
         "time": _guess_column(fieldnames, "time", time_column),
         "agent": _guess_column(fieldnames, "agent", agent_column),
         "tool": _guess_column(fieldnames, "tool", tool_column),
-        "result": _guess_column(fieldnames, "result", None),
+        "result": _guess_column(fieldnames, "result", result_column),
     }
     missing = [name for name in ("call_id", "time", "agent", "tool") if mapping[name] is None]
     if missing:

@@ -10,6 +10,8 @@ VERIFIED_EXAMPLES = 3
 
 def _show(value):
     """A value as printed: text trimmed, so a stray space in the data doesn't end the line."""
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(_show(item)) for item in value)
     return value.strip() if isinstance(value, str) else value
 
 

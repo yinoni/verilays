@@ -9,11 +9,11 @@ from .csv_io import FileError, read_actions, read_records
 from .guess import draft_setup, render_draft, summarize_tools
 from .load import load_actions, load_records
 from .report_text import render
-from .setup_yaml import read_setup
+from .setup_yaml import read_columns, read_setup
 from .types import Action, FieldDiff, ToolSetup, Verdict
 
 __all__ = [
     "Action", "FieldDiff", "FileError", "ToolSetup", "Verdict",
-    "draft_setup", "load_actions", "load_records", "read_actions", "read_records", "read_setup",
+    "draft_setup", "load_actions", "load_records", "read_actions", "read_records", "read_columns", "read_setup",
     "render", "render_draft", "run_lookback", "summarize_tools",
 ]

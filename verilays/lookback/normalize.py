@@ -81,7 +81,18 @@ def is_after(a, b):
 
 
 def same(expected, got):
-    """(equal, note): note says how the values were compared when it isn't obvious, else None."""
+    """(equal, note): note says how the values were compared when it isn't obvious, else None.
+
+    A single expected value against a list (an event's attendees) is equal when the list holds it.
+    """
+    if isinstance(got, (list, tuple)) and not isinstance(expected, (list, tuple)):
+        for item in got:
+            equal, note = same(expected, item)
+            if equal:
+                return True, note
+        return False, None
+    if isinstance(got, (list, tuple)) and isinstance(expected, (list, tuple)):
+        return sorted(map(str, map(normalize, expected))) == sorted(map(str, map(normalize, got))), None
     expected, got = normalize(expected), normalize(got)
     if isinstance(expected, datetime) and isinstance(got, datetime):
         expected, got, note = _comparable(expected, got)

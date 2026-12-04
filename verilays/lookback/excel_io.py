@@ -21,8 +21,8 @@ def _sheet_as_csv_text(path):
     return buf.getvalue()
 
 
-def read_excel_actions(path):
-    return read_actions(_sheet_as_csv_text(path))
+def read_excel_actions(path, **columns):
+    return read_actions(_sheet_as_csv_text(path), **columns)
 
 
 def read_excel_records(path):

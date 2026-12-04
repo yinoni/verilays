@@ -1,0 +1,5 @@
+id,start_time,email,status
+1,2026-11-03T10:00:00Z,dana@example.com,confirmed
+2,2026-11-03T11:00:00Z,omer@example.com,confirmed
+3,2026-11-04T10:00:00Z,lior@example.com,confirmed
+4,2026-11-05T10:00:00Z,noa@example.com,confirmed
