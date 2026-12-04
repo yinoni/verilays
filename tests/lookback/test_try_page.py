@@ -39,7 +39,9 @@ def test_the_proposal_lists_every_tool_and_guesses_a_match_for_the_bookings():
     assert by_tool["create_booking"]["matched"] == [7, 8]
     # A read-only tool is listed, unticked, so the person can still choose to check it.
     assert by_tool["check_availability"]["setup"] is None and by_tool["check_availability"]["count"] == 3
+    # The record can be found by the answer's event_id; only what the agent sent can be compared.
     assert {"start_time", "email", "event_id"} <= set(by_tool["create_booking"]["fields"])
+    assert by_tool["create_booking"]["arguments"] == ["start_time", "email", "patient_name"]
     assert "attendee_emails" in proposal["columns"]
 
 
@@ -113,11 +115,82 @@ def test_values_from_the_files_are_escaped_in_the_html(tmp_path):
     assert "&lt;b&gt;c1&lt;/b&gt;" in result["html"]
 
 
+# ---- The form's rules (web/try/form.mjs), under Node ----
+
+def _node():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("the page's JavaScript tests need Node")
+    return node
+
+
+def form(*states, tmp_path):
+    (tmp_path / "states.json").write_text(json.dumps([list(states)]))
+    run = subprocess.run([_node(), str(ROOT / "web" / "form_test.mjs"), str(tmp_path / "states.json")],
+                         capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)[0]
+
+
+def state(tool="book", on=True, lookup=("id", "booking_id"), compare=(("start", "start_time"),), expected=(),
+          last_changed="", status="", cancelled=""):
+    return {"tool": tool, "on": on, "lookup": list(lookup), "compare": [list(row) for row in compare],
+            "expected": [list(row) for row in expected], "lastChanged": last_changed, "status": status,
+            "cancelled": cancelled}
+
+
+def test_the_form_gives_the_setup_the_command_line_reads(tmp_path):
+    result = form(state(compare=[("start", "start_time"), ("", "")], expected=[("status", "confirmed")],
+                        last_changed="updated", status="status", cancelled=" cancelled "),
+                  state(tool="check_slots", on=False), tmp_path=tmp_path)
+
+    assert result == {"tools": {"book": {"fields_to_compare": {"start": "start_time"},
+                                         "lookup_field": {"id": "booking_id"}, "expected": {"status": "confirmed"},
+                                         "last_changed": "updated", "status_column": "status",
+                                         "cancelled_value": "cancelled"}}}
+
+
+def test_without_a_lookup_the_form_finds_the_record_by_the_compared_fields(tmp_path):
+    result = form(state(lookup=("", "")), tmp_path=tmp_path)
+
+    assert result == {"tools": {"book": {"fields_to_compare": {"start": "start_time"}, "find_by_fields": True}}}
+
+
+@pytest.mark.parametrize("bad, error", [
+    (state(compare=[("start", "")]), "choose both sides of each field to compare"),
+    (state(compare=[("start", "a"), ("start", "b")]), "start is compared twice"),
+    (state(expected=[("start", "10:00")]), "start is checked twice"),
+    (state(lookup=("id", "")), "choose both sides of how its record is found"),
+    (state(lookup=("", ""), compare=[]), "choose how its record is found, or a field to compare"),
+    (state(status="status"), "say which status value means cancelled"),
+    (state(on=False), "Tick at least one tool to check"),
+])
+def test_an_incomplete_form_says_what_to_fix_before_anything_runs(tmp_path, bad, error):
+    assert error in form(bad, tmp_path=tmp_path)["error"]
+
+
 # ---- The engine test: the same, in the browser's Python ----
 
-def _engine_cases():
-    cases = [{"name": "clinic kit", "actions": str(KIT / "calls.json"), "records": str(KIT / "calendar.ics"),
-              "tools": kit_tools(), "checked_at": CHECKED_AT}]
+def _lean_kit(tmp_path):
+    """The clinic kit as the lean file `verilays pull` writes."""
+    from datetime import timezone
+
+    from verilays import lookback
+    from verilays.lookback.pull import Pulled, lean_file
+
+    actions = lookback.load_actions(KIT / "calls.json")
+    window = datetime.datetime(2026, 12, 1, tzinfo=timezone.utc), datetime.datetime(2026, 12, 10, tzinfo=timezone.utc)
+    text, _ = lean_file(Pulled("retell", actions, *window, 8, 8, "calls", 50),
+                        lookback.read_setup((KIT / "setup.yaml").read_text()))
+    (tmp_path / "lean.json").write_text(text)
+    return str(tmp_path / "lean.json")
+
+
+def _engine_cases(tmp_path):
+    kit = {"actions": str(KIT / "calls.json"), "records": str(KIT / "calendar.ics"), "checked_at": CHECKED_AT}
+    cases = [{"name": "clinic kit", **kit, "tools": kit_tools()},
+             {"name": "clinic kit, match as proposed", **kit, "tools": "as proposed"},
+             {"name": "clinic kit, lean file", **kit, "actions": _lean_kit(tmp_path), "tools": kit_tools()}]
     for folder in sorted(CASES.iterdir()):
         setup = folder / "setup.yaml"
         if not setup.exists():
@@ -140,7 +213,7 @@ def test_the_browser_engine_gives_the_command_line_report_on_every_planted_case(
     finally:
         sys.path.pop(0)
     dist = build(tmp_path / "dist")
-    cases = _engine_cases()
+    cases = _engine_cases(tmp_path)
     (tmp_path / "cases.json").write_text(json.dumps(cases))
 
     run = subprocess.run([node, str(ROOT / "web" / "engine_test.mjs"), str(dist), str(tmp_path / "cases.json")],
@@ -150,8 +223,18 @@ def test_the_browser_engine_gives_the_command_line_report_on_every_planted_case(
 
     when = datetime.datetime.fromisoformat(CHECKED_AT)
     assert len(browser) == len(cases) > 20
+    # Confirming the guess unchanged sends exactly the guessed match, and gives the command line's report.
+    as_proposed = browser["clinic kit, match as proposed"]
+    guessed = page.propose(str(KIT / "calls.json"), str(KIT / "calendar.ics"))
+    assert as_proposed["tools"] == {t["tool"]: t["setup"] for t in guessed["tools"] if t["setup"]}
+    (tmp_path / "guessed.yaml").write_text(page.setup_yaml(as_proposed["tools"]))
+    cli = CliRunner().invoke(main, ["backfill", "--actions", str(KIT / "calls.json"), "--records",
+                                    str(KIT / "calendar.ics"), "--setup", str(tmp_path / "guessed.yaml")]).output
+    assert as_proposed["report"]["text"].splitlines()[1:] == cli.rstrip("\n").splitlines()[1:]
+
     for case in cases:
-        expected = page.check(case["actions"], case["records"], case["tools"], when)
+        tools = browser[case["name"]]["tools"]
+        expected = page.check(case["actions"], case["records"], tools, when)
         got = browser[case["name"]]["report"]
         assert got["ok"], (case["name"], got)
         assert got["text"] == expected["text"], case["name"]

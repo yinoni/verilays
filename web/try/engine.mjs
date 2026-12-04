@@ -4,6 +4,12 @@
 export const PYODIDE_VERSION = "314.0.8";
 export const PYODIDE_URL = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
 
+// Python itself, from the CDN in a page (one version, set above).
+export async function loadPython() {
+  const { loadPyodide } = await import(`${PYODIDE_URL}pyodide.mjs`);
+  return loadPyodide({ indexURL: PYODIDE_URL });
+}
+
 const toJs = (proxy) => {
   const value = proxy.toJs({ dict_converter: Object.fromEntries });
   proxy.destroy();
@@ -28,21 +34,25 @@ export class Engine {
     this.excel = false;
   }
 
-  // Keeps the file's name, so the reader can tell a .csv from a .json or an .ics.
+  // Keeps the file's name, so the reader can tell a .csv from a .json or an .ics. The slot's earlier file
+  // goes only once the new one is written, so a failure leaves the last good file in place.
   async put(slot, name, bytes) {
-    const safe = name.replace(/[^A-Za-z0-9._-]/g, "_") || "file";
-    const dir = `/work/${slot}`;
-    if (this.py.FS.analyzePath(dir).exists) {
-      for (const old of this.py.FS.readdir(dir)) if (old !== "." && old !== "..") this.py.FS.unlink(`${dir}/${old}`);
-    }
-    this.py.FS.mkdirTree(dir);
+    const safe = (name.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "") || "file").slice(-120);
     if (/\.xls[xm]$/i.test(safe) && !this.excel) {
       // Excel needs openpyxl, fetched from the Python package index the first time: code, not your file.
-      await this.py.loadPackage("micropip", { messageCallback: () => {} });
-      await this.py.pyimport("micropip").install("openpyxl");
-      this.excel = true;
+      this.excel = (async () => {
+        await this.py.loadPackage("micropip", { messageCallback: () => {} });
+        await this.py.pyimport("micropip").install("openpyxl");
+      })();
+      this.excel.catch(() => { this.excel = false; });
     }
+    if (/\.xls[xm]$/i.test(safe)) await this.excel;
+    const dir = `/work/${slot}`;
+    this.py.FS.mkdirTree(dir);
     this.py.FS.writeFile(`${dir}/${safe}`, bytes);
+    for (const old of this.py.FS.readdir(dir)) {
+      if (old !== "." && old !== ".." && old !== safe) this.py.FS.unlink(`${dir}/${old}`);
+    }
     return `${dir}/${safe}`;
   }
 
@@ -69,8 +79,7 @@ export class Engine {
     try {
       return toJs(run());
     } catch (error) {
-      const last = String(error.message || error).trim().split("\n").pop();
-      return { ok: false, error: `couldn't read the files (${last})` };
+      return { ok: false, error: String(error.message || error).trim().split("\n").pop() };
     }
   }
 }

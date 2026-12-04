@@ -36,7 +36,8 @@ def _record_columns(records):
 def propose(actions_path, records_path):
     """The tools found and the match Verilays guesses, for the page's form.
 
-    {"ok": True, "tools": [{"tool", "count", "fields": [argument and answer names], "setup": the guessed
+    {"ok": True, "tools": [{"tool", "count", "arguments": [argument names], "fields": [argument and answer
+    names], "setup": the guessed
     setup or None, "matched": [k, n] or None}], "columns": [the records' columns], "message": "" or why
     nothing matched}; {"ok": False, "error": "..."} when a file can't be read.
     """
@@ -47,13 +48,15 @@ def propose(actions_path, records_path):
     draft = draft_setup(actions, records)
     tools = []
     for row in summarize_tools(actions):
-        names = []
+        arguments, answers = [], []
         for action in actions:
             if action.tool == row["tool"]:
-                answer = list(action.result or {})
-                names += [str(name) for name in [*action.arguments, *answer] if str(name) not in names]
+                arguments += [str(name) for name in action.arguments if str(name) not in arguments]
+                answers += [str(name) for name in action.result or {} if str(name) not in answers]
         counts = draft["match_counts"].get(row["tool"])
-        tools.append({"tool": row["tool"], "count": row["count"], "fields": names,
+        # A record is found by an answer or an argument; compared fields are what the agent sent, the arguments.
+        tools.append({"tool": row["tool"], "count": row["count"], "arguments": arguments,
+                      "fields": arguments + [name for name in answers if name not in arguments],
                       "setup": draft["tools"].get(row["tool"]),
                       "matched": [counts["matched"], counts["sampled"]] if counts else None})
     return {"ok": True, "tools": tools, "columns": _record_columns(records), "message": draft["message"]}
