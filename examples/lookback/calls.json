@@ -1,0 +1,230 @@
+[
+  {
+    "call_id": "call_01",
+    "agent_id": "agent_sunrise_reception",
+    "call_status": "ended",
+    "start_timestamp": 1796652120000,
+    "transcript_with_tool_calls": [
+      {
+        "role": "agent",
+        "content": "Hi, this is Sunrise Dental, how can I help?"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_01a",
+        "name": "check_availability",
+        "arguments": "{\"date\": \"2026-12-08\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_01a",
+        "content": "{\"slots\": [\"09:00\", \"10:00\", \"11:00\"]}"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_01b",
+        "name": "create_booking",
+        "arguments": "{\"start_time\": \"2026-12-08T15:00:00Z\", \"email\": \"dana@example.com\", \"patient_name\": \"Dana Levi\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_01b",
+        "content": "{\"status\": \"booked\", \"event_id\": \"9k2f7d1a0q\"}"
+      }
+    ]
+  },
+  {
+    "call_id": "call_02",
+    "agent_id": "agent_sunrise_reception",
+    "call_status": "ended",
+    "start_timestamp": 1796656200000,
+    "transcript_with_tool_calls": [
+      {
+        "role": "agent",
+        "content": "Hi, this is Sunrise Dental, how can I help?"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_02a",
+        "name": "check_availability",
+        "arguments": "{\"date\": \"2026-12-08\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_02a",
+        "content": "{\"slots\": [\"09:00\", \"10:00\", \"11:00\"]}"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_02b",
+        "name": "check_availability",
+        "arguments": "{\"date\": \"2026-12-09\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_02b",
+        "content": "{\"slots\": [\"09:00\", \"10:00\", \"11:00\"]}"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_02c",
+        "name": "create_booking",
+        "arguments": "{\"start_time\": \"2026-12-08T16:00:00Z\", \"email\": \"omer@example.com\", \"patient_name\": \"Omer Cohen\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_02c",
+        "content": "{\"status\": \"booked\", \"event_id\": \"3m8x1c5p2r\"}"
+      }
+    ]
+  },
+  {
+    "call_id": "call_03",
+    "agent_id": "agent_sunrise_reception",
+    "call_status": "ended",
+    "start_timestamp": 1796660400000,
+    "transcript_with_tool_calls": [
+      {
+        "role": "agent",
+        "content": "Hi, this is Sunrise Dental, how can I help?"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_03a",
+        "name": "create_booking",
+        "arguments": "{\"start_time\": \"2026-12-09T14:00:00Z\", \"email\": \"lior@example.com\", \"patient_name\": \"Lior Ben-David\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_03a",
+        "content": "{\"status\": \"booked\", \"event_id\": \"7t4b9n2w6e\"}"
+      }
+    ]
+  },
+  {
+    "call_id": "call_04",
+    "agent_id": "agent_sunrise_reception",
+    "call_status": "ended",
+    "start_timestamp": 1796720700000,
+    "transcript_with_tool_calls": [
+      {
+        "role": "agent",
+        "content": "Hi, this is Sunrise Dental, how can I help?"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_04a",
+        "name": "create_booking",
+        "arguments": "{\"start_time\": \"2026-12-10T19:00:00Z\", \"email\": \"maya@example.com\", \"patient_name\": \"Maya Katz\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_04a",
+        "content": "{\"status\": \"booked\", \"event_id\": \"5h1j8k3l0z\"}"
+      }
+    ]
+  },
+  {
+    "call_id": "call_05",
+    "agent_id": "agent_sunrise_reception",
+    "call_status": "ended",
+    "start_timestamp": 1796725800000,
+    "transcript_with_tool_calls": [
+      {
+        "role": "agent",
+        "content": "Hi, this is Sunrise Dental, how can I help?"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_05a",
+        "name": "create_booking",
+        "arguments": "{\"start_time\": \"2026-12-11T14:30:00Z\", \"email\": \"noa@example.com\", \"patient_name\": \"Noa Peretz\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_05a",
+        "content": "{\"status\": \"booked\", \"event_id\": \"2c6v0b4n8m\"}"
+      }
+    ]
+  },
+  {
+    "call_id": "call_06",
+    "agent_id": "agent_sunrise_reception",
+    "call_status": "ended",
+    "start_timestamp": 1796730300000,
+    "transcript_with_tool_calls": [
+      {
+        "role": "agent",
+        "content": "Hi, this is Sunrise Dental, how can I help?"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_06a",
+        "name": "create_booking",
+        "arguments": "{\"start_time\": \"2026-12-11T16:00:00Z\", \"email\": \"ariel@example.com\", \"patient_name\": \"Ariel Mizrahi\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_06a",
+        "content": "{\"status\": \"booked\", \"event_id\": \"8q3w7e1r5t\"}"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_06b",
+        "name": "create_booking",
+        "arguments": "{\"start_time\": \"2026-12-11T16:00:00Z\", \"email\": \"ariel@example.com\", \"patient_name\": \"Ariel Mizrahi\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_06b",
+        "content": "{\"status\": \"booked\", \"event_id\": \"8q3w7e1r5t\"}"
+      }
+    ]
+  },
+  {
+    "call_id": "call_07",
+    "agent_id": "agent_sunrise_reception",
+    "call_status": "ended",
+    "start_timestamp": 1796734800000,
+    "transcript_with_tool_calls": [
+      {
+        "role": "agent",
+        "content": "Hi, this is Sunrise Dental, how can I help?"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_07a",
+        "name": "reschedule_booking",
+        "arguments": "{\"event_id\": \"9k2f7d1a0q\", \"new_start_time\": \"2026-12-10T15:00:00Z\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_07a",
+        "content": "{\"status\": \"rescheduled\"}"
+      }
+    ]
+  },
+  {
+    "call_id": "call_08",
+    "agent_id": "agent_sunrise_reception",
+    "call_status": "ended",
+    "start_timestamp": 1796739300000,
+    "transcript_with_tool_calls": [
+      {
+        "role": "agent",
+        "content": "Hi, this is Sunrise Dental, how can I help?"
+      },
+      {
+        "role": "tool_call_invocation",
+        "tool_call_id": "tc_08a",
+        "name": "create_booking",
+        "arguments": "{\"start_time\": \"2026-12-14T14:00:00Z\", \"email\": \"eden@example.com\", \"patient_name\": \"Eden Shapiro\"}"
+      },
+      {
+        "role": "tool_call_result",
+        "tool_call_id": "tc_08a",
+        "content": "{\"status\": \"booked\", \"event_id\": \"4y7u2i9o3p\"}"
+      }
+    ]
+  }
+]

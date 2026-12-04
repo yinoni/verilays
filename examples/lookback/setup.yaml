@@ -1,0 +1,15 @@
+# How each of the agent's tools is checked against the calendar.
+tools:
+  create_booking:
+    lookup_field: {id: event_id}             # the event id the tool answered with
+    fields_to_compare:                       # calendar field: the tool's argument
+      start: start_time
+      attendee_emails: email                 # the patient is one of the event's guests
+    last_changed: last_modified              # so a change made after the call isn't blamed on the agent
+    status_column: status
+    cancelled_value: CANCELLED
+  reschedule_booking:
+    lookup_field: {id: event_id}             # here the id is an argument: an update, not a new booking
+    fields_to_compare: {start: new_start_time}
+    last_changed: last_modified
+# check_availability only reads, so it has no check: the report lists it once under "Not checked".
