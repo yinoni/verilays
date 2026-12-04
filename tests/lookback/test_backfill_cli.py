@@ -220,7 +220,6 @@ def test_values_are_compared_after_light_normalisation():
     assert counts(report, "receptionist") == [2, 1, 0, 0, 0]
     assert ("call-2  id=2  start_time=2026-11-03 10:00:00+00:00  email=omer@example.com  name=Omer  party_size=2"
             "  arrival=09:30:00  start_time compared as wall clock time: one side has no timezone") in report
-    assert "call-3  mismatch  start_time: expected 2026-11-03T12:00:00+02:00, got 2026-11-03T12:00:00Z\n" in report
 
 
 def test_the_ambiguous_sentence_covers_any_change_after_the_agents_write():
@@ -231,3 +230,10 @@ def test_mismatch_shows_the_column_the_expected_and_the_observed_value():
     report = backfill("mismatch")
 
     assert "call-1  mismatch  start_time: expected 2026-11-03T10:00:00Z, got 2026-11-03T11:00:00Z" in report
+
+
+def test_a_time_that_differs_is_shown_in_the_expected_values_timezone():
+    report = backfill("normalisation")
+
+    # call-3: the agent sent 12:00+02:00 and the record has 12:00Z, i.e. 14:00+02:00.
+    assert "call-3  mismatch  start_time: expected 2026-11-03T12:00:00+02:00, got 2026-11-03T14:00:00+02:00" in report

@@ -3,6 +3,7 @@ import math
 from collections import Counter
 
 from .compare import time_order
+from .normalize import parse_time
 
 STATUSES = ("verified", "mismatch", "missing", "ambiguous", "unchecked")
 VERIFIED_EXAMPLES = 3
@@ -17,8 +18,20 @@ def _values(values):
     return "  ".join(f"{column}={_show(value)}" for column, value in values.items())
 
 
+def _in_expected_zone(expected, got):
+    """got written in expected's timezone, when both are instants, so the two read side by side:
+    "expected 14:00Z, got 15:00Z" rather than "expected 14:00Z, got 10:00-05:00".
+    """
+    a, b = parse_time(expected), parse_time(got)
+    if a is None or b is None or a.tzinfo is None or b.tzinfo is None:
+        return got
+    shown = b.astimezone(a.tzinfo).isoformat()
+    return shown[:-6] + "Z" if expected.strip().endswith("Z") and shown.endswith("+00:00") else shown
+
+
 def _diff_text(verdict):
-    return "; ".join(f"{d.column}: expected {_show(d.expected)}, got {_show(d.got)}" for d in verdict.diff)
+    return "; ".join(f"{d.column}: expected {_show(d.expected)}, got {_show(_in_expected_zone(d.expected, d.got))}"
+                     for d in verdict.diff)
 
 
 def _table(verdicts):
