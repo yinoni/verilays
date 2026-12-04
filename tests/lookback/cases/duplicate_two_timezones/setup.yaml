@@ -1,0 +1,3 @@
+tools:
+  book:
+    fields_to_compare: [start_time, email]
