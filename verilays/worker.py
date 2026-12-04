@@ -212,7 +212,8 @@ def _check_row(conn, row, now, connections, platforms=()):
 
 
 def _notify(conn, now, url):
-    """Send every final failure not sent yet to the webhook, and mark it notified.
+    """Send every final failure not sent yet to the webhook, and mark it notified. Look-back rows are
+    report-only and never sent.
 
     ambiguous and expired are final when set. missing and mismatch are final once the late
     deadline passes, because before that a later check can still make them verified_late.
@@ -224,6 +225,8 @@ def _notify(conn, now, url):
             rows = conn.execute(
                 "SELECT * FROM verilays_actions"
                 " WHERE NOT notified"
+                # Look-back is report-only: a check of past weeks mustn't send one alert per old failure.
+                " AND source IS NULL"
                 " AND (status IN ('ambiguous', 'expired')"
                 " OR (status IN ('missing', 'mismatch')"
                 "     AND deadline_at + (deadline_at - created_at) <= %s))"

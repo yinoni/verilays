@@ -7,6 +7,7 @@ from click.testing import CliRunner
 
 from tests.lookback.test_store_and_live import CASES
 from tests.test_webhook import webhook  # noqa: F401 (fixture)
+from tests.conftest import bookings  # noqa: F401 (fixture)
 from tests.test_worker import platform  # noqa: F401 (fixture)
 from verilays.cli import main
 from verilays.lookback import live
@@ -128,31 +129,41 @@ def test_a_platform_export_is_stored_under_the_platforms_name(store):
     assert 'Stored under source "retell"' in report
 
 
-def test_lookback_failures_reach_the_webhook_once_each(store, webhook):  # noqa: F811
+def test_lookback_failures_never_reach_the_webhook(store, webhook, tmp_path):  # noqa: F811
+    # Look-back is report-only: checking past weeks mustn't send one alert per old failure.
     case("mismatch")
     case("missing_maybe_deleted")
+    case("changed_later")
 
     run_once()
-    run_once()
 
-    assert sorted(webhook.statuses()) == ["mismatch", "missing"]
+    assert webhook.received == []
 
 
-def test_a_recheck_alerts_again_only_when_the_verdict_changed(store, webhook, tmp_path):  # noqa: F811
+def test_the_webhook_still_sends_the_workers_own_failures_next_to_lookback_rows(store, webhook, bookings):  # noqa: F811
+    from tests.test_worker import book_tool, late_deadline, only_row
+
+    book_tool(writes=False)(room=4, start_time="10:00")  # the decorator's call: says booked, wrote nothing
+    late = late_deadline(only_row(bookings))
+    case("mismatch")
+
+    run_once(now=late)
+    run_once(now=late)
+
+    assert webhook.statuses() == ["missing"]
+
+
+def test_a_recheck_keeps_the_stored_verdict_current(store, tmp_path):
     folder = CASES / "mismatch"
     args = ["--actions", folder / "actions.csv", "--setup", folder / "setup.yaml", "--source", "team"]
     backfill(*args, "--records", folder / "records.csv")
-    run_once()
-
-    backfill(*args, "--records", folder / "records.csv", "--recheck")  # still the same mismatch
-    run_once()
-    assert webhook.statuses() == ["mismatch"]
-
     empty = tmp_path / "records.csv"
     empty.write_text("id,start_time,email\n")
-    backfill(*args, "--records", empty, "--recheck")  # now it's gone: missing is news
-    run_once()
-    assert webhook.statuses() == ["mismatch", "missing"]
+
+    backfill(*args, "--records", empty, "--recheck")  # the booking is gone now
+
+    [row] = store.execute("SELECT status, attempts FROM verilays_actions WHERE source = 'team'").fetchall()
+    assert (row["status"], row["attempts"]) == ("missing", 2)
 
 
 def test_lookback_verdicts_are_never_sent_to_langfuse_as_scores(store, platform):  # noqa: F811
