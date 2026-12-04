@@ -5,8 +5,10 @@ Lets you try `verilays backfill --from ...` without an account. Run it, then pas
     uv run python examples/lookback/fake_platforms.py
 
 Each platform answers the same calls in its own shape, with the parts of the real API that Verilays uses:
-listing calls in a time window (page by page) and getting one call. A key of "bad" is refused (401), and
-the calls named in --fail answer 500, so you can see what happens when a platform says no.
+listing calls in a time window (page by page) and getting one call; Retell also updates a call's
+metadata (for --write-to-retell). A key of "bad" is refused (401), a Retell key of "readonly" can read but
+not update (403), and the calls named in --fail answer 500, so you can see what happens when a platform
+says no. --metadata 'call_01={"crm_ticket": "T-88"}' gives a call some metadata of the team's own.
 """
 import argparse
 import json
@@ -56,7 +58,11 @@ def as_langfuse(call):
 
 
 class Platforms:
-    def __init__(self, calls, fail=(), page_size=1000, empty=()):
+    def __init__(self, calls, fail=(), page_size=1000, empty=(), metadata=None, fail_update=()):
+        # Each Retell call's metadata, as update-call left it.
+        self.metadata = json.loads(json.dumps(metadata or {}))
+        # Calls whose update answers 500.
+        self.fail_update = set(fail_update)
         # Calls whose get answers 200 with an empty body (null).
         self.empty = set(empty)
         # The most a list answers at once, whatever the limit asked: smaller shows the paging.
@@ -113,7 +119,19 @@ class Platforms:
         [call] = [c for c in self.calls if c["call_id"] == call_id] or [None]
         if call is None:
             return 404, {"error": "not found"}
-        return 200, (call if platform == "retell" else as_vapi(call))
+        if platform == "retell":
+            return 200, ({**call, "metadata": self.metadata[call_id]} if call_id in self.metadata else call)
+        return 200, as_vapi(call)
+
+    def retell_update(self, call_id, body):
+        """Retell's docs don't say whether metadata merges; the fake replaces it, the case that loses data."""
+        if call_id in self.fail_update:
+            return 500, {"error": "internal error"}
+        if not any(c["call_id"] == call_id for c in self.calls):
+            return 422, {"error": "Cannot find requested asset under given api key."}
+        if "metadata" in body:
+            self.metadata[call_id] = body["metadata"]
+        return self.get("retell", call_id)
 
 
 def _handler(platforms):
@@ -133,13 +151,17 @@ def _handler(platforms):
             url = urllib.parse.urlsplit(self.path)
             query = dict(urllib.parse.parse_qsl(url.query))
             body = {}
-            if method == "POST":
+            if method in ("POST", "PATCH"):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             platforms.requests.append((method, url.path, body or query))
             auth = self.headers.get("Authorization") or ""
             if not auth or auth.endswith(" bad") or auth == "Basic YmFkOmJhZA==":  # "bad:bad"
                 return self._answer(401, {"error": "Unauthorized"})
             path = url.path.rstrip("/")
+            if method == "PATCH" and path.startswith("/retell/v2/update-call/"):
+                if auth.endswith(" readonly"):
+                    return self._answer(403, {"error": "This API key can't update calls."})
+                return self._answer(*platforms.retell_update(urllib.parse.unquote(path.rsplit("/", 1)[1]), body))
             if method == "POST" and path == "/retell/v3/list-calls":
                 return self._answer(200, platforms.retell_list(body))
             if method == "GET" and path.startswith("/retell/v2/get-call/"):
@@ -158,13 +180,16 @@ def _handler(platforms):
         def do_POST(self):
             self._route("POST")
 
+        def do_PATCH(self):
+            self._route("PATCH")
+
     return Handler
 
 
-def start(calls=None, fail=(), port=0, page_size=1000, empty=()):
+def start(calls=None, fail=(), port=0, page_size=1000, empty=(), metadata=None, fail_update=()):
     """Serve in a background thread. Returns (server, platforms, base url); server.shutdown() stops it."""
     calls = json.loads(CALLS.read_text()) if calls is None else calls
-    platforms = Platforms(calls, fail, page_size, empty)
+    platforms = Platforms(calls, fail, page_size, empty, metadata, fail_update)
     server = ThreadingHTTPServer(("127.0.0.1", port), _handler(platforms))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, platforms, f"http://127.0.0.1:{server.server_address[1]}"
@@ -182,8 +207,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--fail", action="append", default=[], help="A call id that answers 500. Repeatable.")
+    parser.add_argument("--metadata", action="append", default=[],
+                        help='A Retell call\'s own metadata, CALLID=JSON (e.g. call_01=\'{"crm_ticket": "T-88"}\').')
+    parser.add_argument("--fail-update", action="append", default=[],
+                        help="A Retell call id whose update answers 500. Repeatable.")
     options = parser.parse_args()
-    server, _, base = start(fail=options.fail, port=options.port)
+    seeded = {}
+    for item in options.metadata:
+        call_id, _, value = item.partition("=")
+        seeded[call_id] = json.loads(value)
+    server, _, base = start(fail=options.fail, port=options.port, metadata=seeded, fail_update=options.fail_update)
     print(f"Fake Retell, Vapi and Langfuse at {base}. In another terminal, paste:\n")
     for name, value in env(base).items():
         print(f"export {name}={value}")

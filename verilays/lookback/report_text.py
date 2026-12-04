@@ -106,9 +106,10 @@ def _not_checked(skipped):
     return ", ".join(f"{tool} \u00d7{n}" for tool, n in sorted(tools.items()))
 
 
-def blocks(verdicts, checked_at, source=None, pulled=None):
+def blocks(verdicts, checked_at, source=None, pulled=None, wrote=()):
     """The report for one look-back run as blocks; checked_at is a UTC datetime. source: the name the
     calls were stored under, when they were. pulled: what was pulled from a platform, when it was.
+    wrote: what the run wrote to the team's accounts, as phrases ("wrote 3 verdicts onto the Retell calls").
 
     ("lead", [sentences]), ("table", heading, rows), ("lines", heading, [[call id, label, part, ...]], tone: bad, warn, muted or ok),
     ("text", sentence). Calls of tools with no check in the setup are listed once at the end and left
@@ -151,18 +152,18 @@ def blocks(verdicts, checked_at, source=None, pulled=None):
     out.append(("text", _sample_sentence(len(attention), len(judged))))
     if skipped:
         out.append(("text", f"Not checked (no setup for these tools): {_not_checked(skipped)}"))
-    if pulled is not None:
-        out.append(("text", f"Verilays only read calls from {pulled.platform.capitalize()} and the records."
-                            " It never called the agent's tools."))
+    read = f"calls from {pulled.platform.capitalize()} and the records" if pulled is not None else "these files"
+    if wrote:
+        out.append(("text", f"Verilays read {read} and {' and '.join(wrote)}. It never called the agent's tools."))
     else:
-        out.append(("text", "Verilays only read these files. It never called the agent's tools."))
+        out.append(("text", f"Verilays only read {read}. It never called the agent's tools."))
     return out
 
 
-def render(verdicts, checked_at, source=None, pulled=None):
+def render(verdicts, checked_at, source=None, pulled=None, wrote=()):
     """The report as plain text, as the command line prints it."""
     lines = []
-    for block in blocks(verdicts, checked_at, source=source, pulled=pulled):
+    for block in blocks(verdicts, checked_at, source=source, pulled=pulled, wrote=wrote):
         kind = block[0]
         if kind == "lead":
             lines += block[1]
@@ -175,13 +176,13 @@ def render(verdicts, checked_at, source=None, pulled=None):
     return "\n".join(lines)
 
 
-def render_html(verdicts, checked_at, source=None, pulled=None):
+def render_html(verdicts, checked_at, source=None, pulled=None, wrote=()):
     """The same report as an HTML fragment: every sentence and line of the text, with headings, a table
     and one list item per call. Classes: vl-lead, vl-table, vl-calls, vl-id, vl-label, vl-text.
     """
     e = html.escape
     out = []
-    for block in blocks(verdicts, checked_at, source=source, pulled=pulled):
+    for block in blocks(verdicts, checked_at, source=source, pulled=pulled, wrote=wrote):
         kind = block[0]
         if kind == "lead":
             out += [f'<p class="vl-lead">{e(sentence)}</p>' for sentence in block[1]]
