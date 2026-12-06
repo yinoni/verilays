@@ -12,6 +12,11 @@ let queue = Promise.resolve();
 
 function show(el, on = true) { el.hidden = !on; }
 function notice(el, text) { el.textContent = text || ""; show(el, Boolean(text)); }
+// An error the person must see: put it on screen, wherever the page is scrolled to.
+function problem(el, text) {
+  notice(el, text);
+  el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
 function clearReport() { lastReport = null; show($("report"), false); }
 
 async function start() {
@@ -67,7 +72,7 @@ async function showExample() {
     files.actions = { name: "calls.json", bytes: await load("calls.json") };
     files.records = { name: "calendar.ics", bytes: await load("calendar.ics") };
   } catch (error) {
-    return notice($("file-error"), `Couldn't load the example files (${error.message}).`);
+    return problem($("file-error"), `Couldn't load the example files (${error.message}).`);
   }
   label("actions", "calls.json (example)");
   label("records", "calendar.ics (example)");
@@ -94,11 +99,11 @@ async function proposeNow(scroll = true) {
   } catch (error) {
     paths.actions = paths.records = null;
     const last = String(error.message || error).trim().split("\n").pop(); // a Python error's last line
-    notice($("file-error"), `Couldn't open the files: ${last}.`);
+    problem($("file-error"), `Couldn't open the files: ${last}.`);
     return;
   }
   const proposal = engine.propose(paths.actions, paths.records);
-  if (!proposal.ok) return notice($("file-error"), `Couldn't read the files: ${proposal.error}.`);
+  if (!proposal.ok) return problem($("file-error"), `Couldn't read the files: ${proposal.error}.`);
   renderForm(proposal);
   show($("step-match"));
   if (scroll) $("step-match").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -216,10 +221,10 @@ $("run").addEventListener("click", runCheck);
 function runCheck() {
   clearReport();
   const form = setupFromState(readState());
-  if (form.error) return notice($("match-error"), `${form.error}.`);
+  if (form.error) return problem($("match-error"), `${form.error}.`);
   notice($("match-error"), "");
   const result = engine.check(paths.actions, paths.records, form.tools);
-  if (!result.ok) return notice($("match-error"), `Couldn't run the check: ${result.error}.`);
+  if (!result.ok) return problem($("match-error"), `Couldn't run the check: ${result.error}.`);
   lastReport = result;
   $("report-body").innerHTML = result.html; // built by Python with every value escaped
   $("setup-yaml").textContent = result.setup;

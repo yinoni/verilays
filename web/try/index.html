@@ -21,7 +21,7 @@
       <p class="lede">Verilays compares what your agent said it did with what really happened in your calendar
         or database. Everything runs in this page.</p>
 
-      <pre class="catch" aria-label="Part of the example report"><span class="catch-head">from the example: 9 calls checked, 3 need attention</span>tc_03a  <span class="vl-bad-text">mismatch</span>   start: expected 14:00, got 15:00
+      <pre class="catch" role="figure" aria-label="Part of the example report"><span class="catch-head">from the example: 3 of 7 checked calls need attention</span>tc_03a  <span class="vl-bad-text">mismatch</span>   start: expected 14:00Z, got 15:00Z
 tc_04a  <span class="vl-bad-text">missing</span>    not found
 tc_06b  <span class="vl-warn-text">duplicate</span>  same record as tc_06a</pre>
 
@@ -33,7 +33,6 @@ tc_06b  <span class="vl-warn-text">duplicate</span>  same record as tc_06a</pre>
     </section>
 
     <p id="engine-status" class="status" role="status">Loading Python in your browser (about 15 MB, once)…</p>
-    <p id="file-error" class="notice notice-error" role="alert" hidden></p>
 
     <section id="report" class="report" hidden>
       <div class="report-head">
@@ -52,6 +51,7 @@ tc_06b  <span class="vl-warn-text">duplicate</span>  same record as tc_06a</pre>
     </section>
 
     <h2 id="own" class="own">Check your own files</h2>
+    <p id="file-error" class="notice notice-error" role="alert" hidden></p>
     <ol class="steps">
       <li class="step" id="step-actions">
         <h3><span class="num">1</span>Your agent's calls</h3>
