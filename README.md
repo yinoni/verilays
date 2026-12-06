@@ -2,6 +2,10 @@
 
 # Verilays
 
+**[Try it in your browser, no install →](https://yinoni.github.io/verilays/)** Drop in your agent's call log and your records. The check runs in the page and nothing is uploaded.
+
+<a href="https://yinoni.github.io/verilays/?example"><img src="docs/try-page-report.png" alt="The Verilays report on the example files: one booking at the wrong time, one missing, one booked twice" width="520"></a>
+
 An agent's "done" is a self-report. Verilays is an open-source tool that checks your database to see if what the agent claimed actually happened.
 
 ```
@@ -203,7 +207,7 @@ Everything runs in your infrastructure: the action store is your Postgres, and t
 **No install:** [try it in your browser](https://yinoni.github.io/verilays/). Drop in your agent's call
 logs (a Retell, Vapi or Langfuse export, or a CSV) and your records (a Google Calendar export, or a CSV),
 confirm how they match, and read the report. The check runs inside the page: your files are never
-uploaded or kept. "Try with example files" runs it on a made-up dental clinic's week of calls.
+uploaded or kept. "See it on an example" runs it on a made-up dental clinic's week of calls.
 
 When the calls and the records are already files, check them without the worker or a database:
 
@@ -321,7 +325,7 @@ Calendar export) and prints the report. The agent said "booked" for Maya, and he
 calendar: `tc_04a  missing  not found`. It also catches a visit booked at the wrong time and one booked
 twice, and leaves out two that the clinic changed after the call. The files are in
 [examples/lookback](examples/lookback/README.md); the [browser page](https://yinoni.github.io/verilays/)
-runs the same files with "Try with example files".
+runs the same files with "See it on an example".
 
 ## License
 

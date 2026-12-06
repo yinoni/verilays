@@ -26,3 +26,29 @@ def test_zero_and_decimals_below_one_are_still_numbers():
     assert same("0", 0)[0] is True
     assert same("0.5", 0.5)[0] is True
     assert same("4", 4.0)[0] is True
+
+
+def test_a_flag_written_as_text_equals_the_real_boolean():
+    # A records export says TRUE, a JSON table says true, the setup's expected value is typed as text.
+    assert same("true", True)[0] is True
+    assert same("TRUE", True)[0] is True
+    assert same(" False ", False)[0] is True
+    assert same("true", False)[0] is False
+    assert same("true", "yes")[0] is False  # only true and false are flags: "yes" stays text
+
+
+def test_an_expected_true_on_a_real_boolean_record_is_not_a_false_mismatch():
+    from verilays import lookback
+    from verilays.lookback.types import Action
+
+    setup = lookback.read_setup(
+        "tools:\n  confirm_booking:\n    lookup_field:\n      id: booking_id\n"
+        "    fields_to_compare:\n      day: day\n    expected:\n      paid: \"true\"\n")
+    action = Action(call_id="c1", time="2026-12-04T10:00:00Z", agent="a", tool="confirm_booking",
+                    arguments={"day": "2026-12-09"}, result={"booking_id": "b1"})
+
+    paid = lookback.run_lookback([action], [{"id": "b1", "day": "2026-12-09", "paid": True}], setup)
+    unpaid = lookback.run_lookback([action], [{"id": "b1", "day": "2026-12-09", "paid": False}], setup)
+
+    assert paid[0].status == "verified"
+    assert unpaid[0].status == "mismatch" and unpaid[0].diff[0].column == "paid"

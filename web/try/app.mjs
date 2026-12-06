@@ -12,6 +12,11 @@ let queue = Promise.resolve();
 
 function show(el, on = true) { el.hidden = !on; }
 function notice(el, text) { el.textContent = text || ""; show(el, Boolean(text)); }
+// An error the person must see: put it on screen, wherever the page is scrolled to.
+function problem(el, text) {
+  notice(el, text);
+  el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
 function clearReport() { lastReport = null; show($("report"), false); }
 
 async function start() {
@@ -23,6 +28,8 @@ async function start() {
     notice($("engine-status"), "");
     $("try-examples").disabled = false;
     propose();
+    // A link to ?example opens on the example's report: what a post or the README can point to.
+    if (new URLSearchParams(location.search).has("example")) showExample();
   } catch (error) {
     $("engine-status").classList.add("notice-error");
     notice($("engine-status"), `Python couldn't load in this browser (${error.message}). Try a recent Chrome, Firefox or Safari.`);
@@ -58,21 +65,30 @@ async function take(slot, file) {
   propose();
 }
 
-$("try-examples").addEventListener("click", async () => {
-  const load = async (name) => new Uint8Array(await (await fetch(`examples/${name}`)).arrayBuffer());
-  files.actions = { name: "calls.json", bytes: await load("calls.json") };
-  files.records = { name: "calendar.ics", bytes: await load("calendar.ics") };
+// The example: the clinic's week and its calendar, checked with the guessed match, and the report shown.
+async function showExample() {
+  try {
+    const load = async (name) => new Uint8Array(await (await fetch(`examples/${name}`)).arrayBuffer());
+    files.actions = { name: "calls.json", bytes: await load("calls.json") };
+    files.records = { name: "calendar.ics", bytes: await load("calendar.ics") };
+  } catch (error) {
+    return problem($("file-error"), `Couldn't load the example files (${error.message}).`);
+  }
   label("actions", "calls.json (example)");
   label("records", "calendar.ics (example)");
-  propose();
-});
+  await propose(false);
+  if (!$("step-match").hidden) runCheck();
+}
 
-function propose() {
-  queue = queue.then(proposeNow, proposeNow);
+$("try-examples").addEventListener("click", showExample);
+
+function propose(scroll = true) {
+  const run = () => proposeNow(scroll);
+  queue = queue.then(run, run);
   return queue;
 }
 
-async function proposeNow() {
+async function proposeNow(scroll = true) {
   if (!engine || !files.actions || !files.records) return;
   notice($("file-error"), "");
   clearReport();
@@ -83,14 +99,14 @@ async function proposeNow() {
   } catch (error) {
     paths.actions = paths.records = null;
     const last = String(error.message || error).trim().split("\n").pop(); // a Python error's last line
-    notice($("file-error"), `Couldn't open the files: ${last}.`);
+    problem($("file-error"), `Couldn't open the files: ${last}.`);
     return;
   }
   const proposal = engine.propose(paths.actions, paths.records);
-  if (!proposal.ok) return notice($("file-error"), `Couldn't read the files: ${proposal.error}.`);
+  if (!proposal.ok) return problem($("file-error"), `Couldn't read the files: ${proposal.error}.`);
   renderForm(proposal);
   show($("step-match"));
-  $("step-match").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (scroll) $("step-match").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 // ---- Step 3: the match, as a form ----
@@ -200,19 +216,21 @@ function readState() {
   });
 }
 
-$("run").addEventListener("click", () => {
+$("run").addEventListener("click", runCheck);
+
+function runCheck() {
   clearReport();
   const form = setupFromState(readState());
-  if (form.error) return notice($("match-error"), `${form.error}.`);
+  if (form.error) return problem($("match-error"), `${form.error}.`);
   notice($("match-error"), "");
   const result = engine.check(paths.actions, paths.records, form.tools);
-  if (!result.ok) return notice($("match-error"), `Couldn't run the check: ${result.error}.`);
+  if (!result.ok) return problem($("match-error"), `Couldn't run the check: ${result.error}.`);
   lastReport = result;
   $("report-body").innerHTML = result.html; // built by Python with every value escaped
   $("setup-yaml").textContent = result.setup;
   show($("report"));
   $("report").scrollIntoView({ behavior: "smooth", block: "start" });
-});
+}
 
 $("download").addEventListener("click", async () => {
   if (!lastReport) return;
