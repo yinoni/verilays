@@ -3,63 +3,36 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Verilays · Check your agent's past bookings</title>
-  <meta name="description" content="Did your agent's bookings really happen? Drop in its call logs and your records: the check runs in this page, nothing is uploaded.">
+  <title>Verilays · Did your agent's bookings really happen?</title>
+  <meta name="description" content="Verilays compares what your agent said it did with what really happened in your calendar or database. Open source. The check runs in this page; nothing is uploaded.">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="top">
     <div class="wrap">
-      <a class="brand" href="https://github.com/yinoni/verilays">Verilays</a>
-      <a class="source" href="https://github.com/yinoni/verilays">Open source on GitHub</a>
+      <a class="brand" href="https://github.com/yinoni/verilays">verilays</a>
+      <a class="source" href="https://github.com/yinoni/verilays">github.com/yinoni/verilays</a>
     </div>
   </header>
 
   <main class="wrap">
     <section class="intro">
       <h1>Did your agent's bookings really happen?</h1>
-      <p class="lede">Drop in your agent's call logs and your records as they are today. Verilays checks every
-        booking the agent said it made against what is really there.</p>
-      <p class="private"><span class="dot dot-ok" aria-hidden="true"></span>Your files never leave this computer:
-        the check runs inside this page. Nothing is uploaded or kept.</p>
+      <p class="lede">Verilays compares what your agent said it did with what really happened in your calendar
+        or database. Everything runs in this page.</p>
+
+      <pre class="catch" aria-label="Part of the example report"><span class="catch-head">from the example: 9 calls checked, 3 need attention</span>tc_03a  <span class="vl-bad-text">mismatch</span>   start: expected 14:00, got 15:00
+tc_04a  <span class="vl-bad-text">missing</span>    not found
+tc_06b  <span class="vl-warn-text">duplicate</span>  same record as tc_06a</pre>
+
+      <div class="actions">
+        <button type="button" id="try-examples" class="primary" disabled>See it on an example</button>
+        <a class="secondary" href="#own">Use your own files</a>
+      </div>
+      <p class="private">Your files never leave this computer: the check runs inside this page. Nothing is uploaded or kept.</p>
     </section>
 
     <p id="engine-status" class="status" role="status">Loading Python in your browser (about 15 MB, once)…</p>
-
-    <ol class="steps">
-      <li class="step" id="step-actions">
-        <h2><span class="num">1</span>Your agent's calls</h2>
-        <p class="hint">A Retell, Vapi or Langfuse export (JSON), or a CSV / Excel file with one tool call per row.</p>
-        <label class="drop" data-slot="actions">
-          <input type="file" accept=".json,.csv,.xlsx,.xlsm,.txt" hidden>
-          <span class="drop-text">Drop the file here, or <u>choose it</u></span>
-          <span class="drop-name"></span>
-        </label>
-      </li>
-
-      <li class="step" id="step-records">
-        <h2><span class="num">2</span>Your records, as they are now</h2>
-        <p class="hint">A Google Calendar export (.ics), or a CSV / Excel / JSON export of your bookings table.</p>
-        <label class="drop" data-slot="records">
-          <input type="file" accept=".ics,.json,.csv,.xlsx,.xlsm,.txt" hidden>
-          <span class="drop-text">Drop the file here, or <u>choose it</u></span>
-          <span class="drop-name"></span>
-        </label>
-        <p class="or">No files at hand? <button type="button" id="try-examples" class="link" disabled>Try with example files</button>
-          (a dental clinic's week of calls and its calendar).</p>
-      </li>
-
-      <li class="step" id="step-match" hidden>
-        <h2><span class="num">3</span>Confirm how calls match your records</h2>
-        <p class="hint">Verilays guessed which record each call made, and which fields should agree. Fix anything
-          that's wrong. Nothing runs until you confirm.</p>
-        <p id="match-message" class="notice" hidden></p>
-        <div id="tools"></div>
-        <p id="match-error" class="notice notice-error" hidden></p>
-        <button type="button" id="run" class="primary">Run the check</button>
-      </li>
-    </ol>
-
     <p id="file-error" class="notice notice-error" role="alert" hidden></p>
 
     <section id="report" class="report" hidden>
@@ -74,11 +47,48 @@
           <code>verilays backfill --actions CALLS --records RECORDS --setup setup.yaml</code>.</p>
         <pre id="setup-yaml"></pre>
       </details>
+      <p class="next">Check every call, not just a file: Verilays is open source.
+        <a href="https://github.com/yinoni/verilays">Run it on your own agent</a>.</p>
     </section>
+
+    <h2 id="own" class="own">Check your own files</h2>
+    <ol class="steps">
+      <li class="step" id="step-actions">
+        <h3><span class="num">1</span>Your agent's calls</h3>
+        <p class="hint">A Retell, Vapi or Langfuse export (JSON), or a CSV / Excel file with one tool call per row.</p>
+        <label class="drop" data-slot="actions">
+          <input type="file" accept=".json,.csv,.xlsx,.xlsm,.txt" hidden>
+          <span class="drop-text">Drop the file here, or <u>choose it</u></span>
+          <span class="drop-name"></span>
+        </label>
+      </li>
+
+      <li class="step" id="step-records">
+        <h3><span class="num">2</span>Your records, as they are now</h3>
+        <p class="hint">A Google Calendar export (.ics), or a CSV / Excel / JSON export of your bookings table.</p>
+        <label class="drop" data-slot="records">
+          <input type="file" accept=".ics,.json,.csv,.xlsx,.xlsm,.txt" hidden>
+          <span class="drop-text">Drop the file here, or <u>choose it</u></span>
+          <span class="drop-name"></span>
+        </label>
+      </li>
+
+      <li class="step" id="step-match" hidden>
+        <h3><span class="num">3</span>Confirm how calls match your records</h3>
+        <p class="hint">Verilays guessed which record each call made, and which fields should agree. Fix anything
+          that's wrong. Nothing runs until you confirm.</p>
+        <p id="match-message" class="notice" hidden></p>
+        <div id="tools"></div>
+        <p id="match-error" class="notice notice-error" hidden></p>
+        <button type="button" id="run" class="primary run">Run the check</button>
+      </li>
+    </ol>
   </main>
 
   <footer class="wrap foot">
     <p>Verilays only reads the two files. It never calls your agent's tools or changes your records.</p>
+    <p>Python runs in your browser from the Pyodide CDN, version-pinned.
+      <a href="https://github.com/yinoni/verilays">Source on GitHub</a> · <a href="https://github.com/yinoni/verilays/blob/main/LICENSE">Apache-2.0 licence</a></p>
   </footer>
 
   <script type="module" src="app.mjs"></script>

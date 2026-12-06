@@ -23,6 +23,8 @@ async function start() {
     notice($("engine-status"), "");
     $("try-examples").disabled = false;
     propose();
+    // A link to ?example opens on the example's report: what a post or the README can point to.
+    if (new URLSearchParams(location.search).has("example")) showExample();
   } catch (error) {
     $("engine-status").classList.add("notice-error");
     notice($("engine-status"), `Python couldn't load in this browser (${error.message}). Try a recent Chrome, Firefox or Safari.`);
@@ -58,21 +60,30 @@ async function take(slot, file) {
   propose();
 }
 
-$("try-examples").addEventListener("click", async () => {
-  const load = async (name) => new Uint8Array(await (await fetch(`examples/${name}`)).arrayBuffer());
-  files.actions = { name: "calls.json", bytes: await load("calls.json") };
-  files.records = { name: "calendar.ics", bytes: await load("calendar.ics") };
+// The example: the clinic's week and its calendar, checked with the guessed match, and the report shown.
+async function showExample() {
+  try {
+    const load = async (name) => new Uint8Array(await (await fetch(`examples/${name}`)).arrayBuffer());
+    files.actions = { name: "calls.json", bytes: await load("calls.json") };
+    files.records = { name: "calendar.ics", bytes: await load("calendar.ics") };
+  } catch (error) {
+    return notice($("file-error"), `Couldn't load the example files (${error.message}).`);
+  }
   label("actions", "calls.json (example)");
   label("records", "calendar.ics (example)");
-  propose();
-});
+  await propose(false);
+  if (!$("step-match").hidden) runCheck();
+}
 
-function propose() {
-  queue = queue.then(proposeNow, proposeNow);
+$("try-examples").addEventListener("click", showExample);
+
+function propose(scroll = true) {
+  const run = () => proposeNow(scroll);
+  queue = queue.then(run, run);
   return queue;
 }
 
-async function proposeNow() {
+async function proposeNow(scroll = true) {
   if (!engine || !files.actions || !files.records) return;
   notice($("file-error"), "");
   clearReport();
@@ -90,7 +101,7 @@ async function proposeNow() {
   if (!proposal.ok) return notice($("file-error"), `Couldn't read the files: ${proposal.error}.`);
   renderForm(proposal);
   show($("step-match"));
-  $("step-match").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (scroll) $("step-match").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 // ---- Step 3: the match, as a form ----
@@ -200,7 +211,9 @@ function readState() {
   });
 }
 
-$("run").addEventListener("click", () => {
+$("run").addEventListener("click", runCheck);
+
+function runCheck() {
   clearReport();
   const form = setupFromState(readState());
   if (form.error) return notice($("match-error"), `${form.error}.`);
@@ -212,7 +225,7 @@ $("run").addEventListener("click", () => {
   $("setup-yaml").textContent = result.setup;
   show($("report"));
   $("report").scrollIntoView({ behavior: "smooth", block: "start" });
-});
+}
 
 $("download").addEventListener("click", async () => {
   if (!lastReport) return;

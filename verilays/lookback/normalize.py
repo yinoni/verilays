@@ -1,5 +1,5 @@
 """Light normalisation, so values that mean the same compare equal: " a " and "a", "Dana@X.com" and
-"dana@x.com", "4" and 4.0, "10:00" and "10:00:00", and one instant written in two timezones.
+"dana@x.com", "4" and 4.0, "10:00" and "10:00:00", "TRUE" and true, and one instant written in two timezones.
 """
 import re
 from datetime import date, datetime, time, timedelta
@@ -39,7 +39,8 @@ def _time_of_day(text):
 
 
 def normalize(value):
-    """The value as it's compared: trimmed text (None when empty), lowercase emails, numbers as Decimal
+    """The value as it's compared: trimmed text (None when empty), "true"/"false" as booleans,
+    lowercase emails, numbers as Decimal
     (text when it starts with a 0 that matters, like a phone number),
     date-times as datetime and times of day as time.
     """
@@ -58,6 +59,9 @@ def normalize(value):
     value = value.strip()
     if not value:
         return None
+    # A flag is a flag whether the system stores a real boolean or a spreadsheet writes "TRUE".
+    if value.lower() in ("true", "false"):
+        return value.lower() == "true"
     if _NUMBER.fullmatch(value) and not _LEADING_ZERO.match(value):
         try:
             return Decimal(value)
