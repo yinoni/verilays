@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS verilays_actions (
     next_check_at timestamptz,
     deadline_at timestamptz NOT NULL,
     notified boolean NOT NULL DEFAULT false,
+    otel_exported boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 )
@@ -68,12 +69,22 @@ CREATE TABLE IF NOT EXISTS verilays_trust (
 )
 """
 
+# Stores created before the OTLP export existed get the column; their final rows are then exported once.
+ADD_OTEL_EXPORTED = """
+ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS otel_exported boolean NOT NULL DEFAULT false
+"""
+
 # Non-JSON values (dates, Decimals, ...) are stored as their str().
 _jsonb = partial(Jsonb, dumps=partial(json.dumps, default=str))
 
 
 # What a store may be missing, by the name the column or index has once it is there.
-UPGRADES = {"verilays_actions_type_created": CREATE_INDEX, "checker_version": ADD_CHECKER_VERSION, "trust": ADD_TRUST}
+UPGRADES = {
+    "verilays_actions_type_created": CREATE_INDEX,
+    "checker_version": ADD_CHECKER_VERSION,
+    "otel_exported": ADD_OTEL_EXPORTED,
+    "trust": ADD_TRUST,
+}
 
 PRESENT = """
 SELECT attname FROM pg_attribute WHERE attrelid = 'verilays_actions'::regclass AND NOT attisdropped
