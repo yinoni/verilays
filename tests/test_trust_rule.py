@@ -192,10 +192,19 @@ def test_every_decorator_takes_a_rule(db):
     def g(state):
         return {}
 
+    @verilays.action.mysql("h", table="bookings", lookup_field="id", trust=rule)
+    def h(id):
+        return {"id": id}
+
+    @verilays.langgraph.mysql("i", table="bookings", lookup_field="id", trust=rule)
+    def i(state):
+        return {}
+
     a(1), b("x", "2026-01-01T10:00:00Z"), c(1), d(1), e({}), f({"id": 1}), g({"event_id": "x", "start": "10"})
+    h(1), i({"id": 1})
 
     rows = db.execute("SELECT action_type, trust FROM verilays_actions ORDER BY action_type").fetchall()
-    assert [(row["action_type"], row["trust"]["needs"]) for row in rows] == [(name, 2) for name in "abcdefg"]
+    assert [(row["action_type"], row["trust"]["needs"]) for row in rows] == [(name, 2) for name in "abcdefghi"]
 
 
 @pytest.mark.parametrize("bad", [
