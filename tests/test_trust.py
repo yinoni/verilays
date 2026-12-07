@@ -10,7 +10,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 import verilays
 from tests.conftest import DSN
 from tests.test_report import report, seed
-from verilays import store
+from verilays import store, trust
 
 HOUR = 3600  # older than seed()'s one minute deadline, so every verdict is final
 
@@ -87,6 +87,34 @@ def test_clean_since_starts_after_the_newest_failure(db):
     started = db.execute("SELECT created_at FROM verilays_actions WHERE action_id = %s", (ids[2],)).fetchone()
 
     assert verilays.trusted("book").clean_since == started["created_at"].isoformat()
+
+
+def recorded_at(db, action_id):
+    row = db.execute("SELECT created_at FROM verilays_actions WHERE action_id = %s", (action_id,)).fetchone()
+    return row["created_at"].isoformat()
+
+
+@pytest.mark.parametrize("before, first_clean", [(["mismatch"], 1), ([], 0)])
+def test_clean_since_reaches_back_past_the_actions_the_rule_looks_at(db, before, first_clean):
+    ids = history(db, "book", before + ["verified"] * 60)  # the rule looks at the newest 50
+
+    record = verilays.trusted("book")
+
+    assert record
+    assert record.clean_since == recorded_at(db, ids[first_clean])
+
+
+def test_actions_recorded_at_the_same_moment_as_a_failure_still_read(db, monkeypatch):
+    clean, failure = history(db, "book", ["verified", "mismatch"])
+    verilays.rules["book"] = trust.Rule(needs=1)
+    db.execute("UPDATE verilays_actions SET created_at = (SELECT min(created_at) FROM verilays_actions)")
+    # The lower id is judged first, so the rule sees only the clean one.
+    for old, new in ((clean, "00000000-0000-0000-0000-000000000001"), (failure, "00000000-0000-0000-0000-000000000002")):
+        db.execute("UPDATE verilays_actions SET action_id = %s WHERE action_id = %s", (new, old))
+
+    record = verilays.trusted("book")
+
+    assert (record.state, record.clean_since) == ("trusted", recorded_at(db, "00000000-0000-0000-0000-000000000001"))
 
 
 def test_ambiguous_expired_and_check_error_are_unknown_and_move_nothing(db):
