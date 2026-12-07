@@ -176,6 +176,13 @@ def _check_row(conn, row, now, connections, platforms=()):
         evidence = res.evidence
         checker_version = res.checker_version
         status = _next_status(row["status"], res.status, past_deadline)
+        # The check couldn't tell (two records match, say). Like a check that raised, the row keeps its
+        # status until the late deadline and is then expired; otherwise it would stay pending for good.
+        if row["status"] != "verified" and res.status not in ("verified", "mismatch", "not_found"):
+            if now >= _late_deadline(row):
+                status, error = "expired", f"the check couldn't decide: {res.evidence or res.status}"
+            else:
+                status, evidence, checker_version = row["status"], row["evidence"], row["checker_version"]
         # exists=False: a row the tool should have deleted and that outlived the deadline is wrong, not missing.
         if status == "missing" and res.evidence.get("still_exists"):
             status = "mismatch"

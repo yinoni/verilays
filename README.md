@@ -291,7 +291,7 @@ Everything runs in your infrastructure: the action store is your Postgres, and t
 | `missing` | still not found when the late window ends (twice the deadline) |
 | `ambiguous` | verified, then changed or deleted before the deadline |
 | `failed` | the tool raised; the agent got the same exception |
-| `expired` | the check itself kept failing until the deadline, so we never found out |
+| `expired` | the check kept failing, or couldn't decide (a lookup that matches two rows), until the late window ended, so we never found out |
 | `check_error` | the worker is set up wrong (e.g. a missing `VERILAYS_POSTGRES`); retried when it restarts |
 
 An action with the same `fields_to_compare` values as one inside `duplicate_window` (default `1m`) is listed as a duplicate of it.

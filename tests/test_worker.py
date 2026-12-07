@@ -1051,3 +1051,56 @@ def test_mismatch_sends_this_checks_evidence_with_the_diff(bookings, platform):
 
     assert platform[0].sent[0][2] == "mismatch"
     assert platform[0].evidence["diff"] == {"room": {"expected": 4, "got": "9"}}  # the recipe compares as text
+
+
+def two_rows_match(bookings):
+    @verilays.action(tool_name="book_room", system="postgres:bookings", deadline="1m",
+                     verify=pg_row_matches(bookings_conn, "bookings", lookup_field="room", fields_to_compare=[]))
+    def book_room(room):
+        return {"room": room}
+
+    bookings.execute("INSERT INTO bookings (room) VALUES (4), (4)")
+    book_room(4)
+
+
+def test_a_check_that_still_cannot_tell_ends_expired_and_says_why(bookings):
+    two_rows_match(bookings)
+    run_once()
+    created = only_row(bookings)["created_at"]
+
+    run_once(now=created + datetime.timedelta(seconds=90))  # past the deadline, inside the late window
+    inside = only_row(bookings)["status"]
+    run_once(now=created + datetime.timedelta(seconds=121))
+    row = only_row(bookings)
+
+    assert (inside, row["status"]) == ("pending", "expired")
+    assert "couldn't decide" in row["error"] and "'rows': '>1'" in row["error"]
+
+
+def test_a_second_row_appearing_late_does_not_reopen_a_missing_action(bookings):
+    @verilays.action(tool_name="book_room", system="postgres:bookings", deadline="1m",
+                     verify=pg_row_matches(bookings_conn, "bookings", lookup_field="room", fields_to_compare=[]))
+    def book_room(room):
+        return {"room": room}
+
+    book_room(4)
+    created = only_row(bookings)["created_at"]
+    run_once(now=created + datetime.timedelta(seconds=61))
+    assert only_row(bookings)["status"] == "missing"
+    bookings.execute("INSERT INTO bookings (room) VALUES (4), (4)")
+
+    run_once(now=created + datetime.timedelta(seconds=90))
+
+    assert only_row(bookings)["status"] == "missing"
+
+
+@pytest.mark.parametrize("answer", [CheckResult.ambiguous(), CheckResult("no idea")])
+def test_a_custom_check_that_cannot_tell_ends_expired_too(db, answer):
+    @verilays.action("book", system="x", verify=lambda params, result, row: answer)
+    def book():
+        return "done"
+
+    book()
+    run_once(now=only_row(db)["created_at"] + datetime.timedelta(hours=1))
+
+    assert only_row(db)["status"] == "expired"
