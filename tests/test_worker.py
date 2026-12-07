@@ -5,6 +5,7 @@ import types
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 import verilays
 from tests.conftest import DSN
@@ -271,6 +272,39 @@ def test_checked_database_connection_refuses_writes(bookings, monkeypatch):
     with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
         connections[DSN].execute("INSERT INTO bookings (room) VALUES (5)")
     connections[DSN].close()
+
+
+def test_the_checked_database_url_keeps_its_own_options(bookings, monkeypatch):
+    bookings.execute("DROP SCHEMA IF EXISTS tenant CASCADE")
+    bookings.execute("CREATE SCHEMA tenant")
+    try:
+        bookings.execute("CREATE TABLE tenant.appointments (id int)")
+        bookings.execute("INSERT INTO tenant.appointments VALUES (7)")
+        monkeypatch.setenv("VERILAYS_POSTGRES", make_conninfo(DSN, options="-c search_path=tenant"))
+
+        @verilays.action.postgres("book_appointment", table="appointments", lookup_field="id")
+        def book_appointment():
+            return {"id": 7}
+
+        book_appointment()
+        run_once()
+
+        assert only_row(bookings)["status"] == "verified"
+    finally:
+        bookings.execute("DROP SCHEMA tenant CASCADE")
+
+
+def test_the_url_cannot_switch_off_read_only(bookings, monkeypatch):
+    url = make_conninfo(DSN, options="-c default_transaction_read_only=off")
+    monkeypatch.setenv("VERILAYS_POSTGRES_BOOKINGS", url)
+    postgres_tool()(room=4, start_time="10:00")
+    connections = {}
+
+    postgres.verify_from_saved(only_row(bookings)["check"], connections)
+
+    with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+        connections[url].execute("INSERT INTO bookings (room) VALUES (5)")
+    connections[url].close()
 
 
 def test_exists_false_is_verified_once_the_row_is_gone_and_mismatch_if_it_stays(bookings, monkeypatch):
