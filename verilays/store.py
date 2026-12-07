@@ -53,6 +53,11 @@ FINAL = ("(a.status IN ('verified_late', 'ambiguous', 'expired', 'failed')"
          " OR (a.status IN ('missing', 'mismatch')"
          "     AND a.deadline_at + (a.deadline_at - a.created_at) <= now()))")
 
+# The tool's trust rule as it was when the action ran; NULL when it has none.
+ADD_TRUST = """
+ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS trust jsonb
+"""
+
 # Non-JSON values (dates, Decimals, ...) are stored as their str().
 _jsonb = partial(Jsonb, dumps=partial(json.dumps, default=str))
 
@@ -63,17 +68,29 @@ def create_table(dsn):
             conn.execute(CREATE_TABLE)
             conn.execute(CREATE_INDEX)
             conn.execute(ADD_CHECKER_VERSION)
+            conn.execute(ADD_TRUST)
     except Exception as e:
         log.warning("failed to create verilays tables: %s", e)
 
 def insert_action(dsn, action_type, system, params, result, deadline=datetime.timedelta(minutes=1),
-                  status="pending", error=None, check=None, run_id=None, span_id=None):
+                  status="pending", error=None, check=None, run_id=None, span_id=None, trust=None):
+    # Named only when there is a rule, so a store without the column still records every other action.
+    column, placeholder, extra = (", trust", ", %s", (_jsonb(trust),)) if trust else ("", "", ())
     # shortcut: one connection per call; add a pool if tool-call latency shows it.
-    with psycopg.connect(dsn, connect_timeout=5) as conn:
-        conn.execute(
-            """INSERT INTO verilays_actions
-               (action_type, system, params, result, status, next_check_at, deadline_at, error, "check", run_id, span_id)
-               VALUES (%s, %s, %s, %s, %s, now(), now() + %s, %s, %s, %s, %s)""",
-            (action_type, system, _jsonb(params), _jsonb(result), status, deadline, error,
-             _jsonb(check) if check else None, run_id, span_id),
-        )
+    try:
+        with psycopg.connect(dsn, connect_timeout=5) as conn:
+            conn.execute(
+                f"""INSERT INTO verilays_actions
+                   (action_type, system, params, result, status, next_check_at, deadline_at, error, "check", run_id,
+                    span_id{column})
+                   VALUES (%s, %s, %s, %s, %s, now(), now() + %s, %s, %s, %s, %s{placeholder})""",
+                (action_type, system, _jsonb(params), _jsonb(result), status, deadline, error,
+                 _jsonb(check) if check else None, run_id, span_id, *extra),
+            )
+    except psycopg.errors.UndefinedColumn:
+        if not trust:
+            raise
+        # The column couldn't be added (a role that doesn't own the table, say). Checking the action
+        # matters more than saving its rule.
+        log.warning("%s recorded without its trust rule: the store has no trust column", action_type)
+        insert_action(dsn, action_type, system, params, result, deadline, status, error, check, run_id, span_id)
