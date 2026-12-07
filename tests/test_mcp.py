@@ -197,8 +197,21 @@ def test_summary_of_only_pending_actions_is_not_empty(db):
     tool = summary(DSN)["tools"]["create_booking"]
 
     del tool["trust"]
-    assert tool == {"needs_attention": {}, "verified": 0, "verified_late": 0,
+    assert tool == {"needs_attention": {}, "verified": 0, "verified_late": 0, "duplicates": 0,
                     "still_checking": {"pending": 1, "verified": 1}, "systems": ["postgres"]}
+
+
+def test_summary_counts_the_duplicates_that_trust_counts_as_failures(db):
+    first = seed(db, "create_booking", "verified", seconds_ago=PAST_DEADLINE + 15)
+    seed(db, "create_booking", "verified", duplicate_of=first, seconds_ago=PAST_DEADLINE)  # otherwise looks fine
+    seed(db, "create_booking", "missing", duplicate_of=first, seconds_ago=PAST_DEADLINE)
+    seed(db, "create_booking", "verified", duplicate_of=first, seconds_ago=2 * 3600)
+    seed(db, "create_booking", "verified", duplicate_of=first)  # before its deadline: not counted yet
+
+    tool = summary(DSN)["tools"]["create_booking"]
+
+    assert (tool["duplicates"], tool["trust"]["failures"]) == (3, 3)
+    assert summary(DSN, since="1h")["tools"]["create_booking"]["duplicates"] == 2
 
 
 def test_summary_since_leaves_an_older_action_out(db):
@@ -390,7 +403,7 @@ def test_since_changes_the_counts_but_not_the_trust(db):
     assert recent["tools"]["refund"]["trust"] == everything["tools"]["refund"]["trust"]
     assert recent["tools"]["refund"] | {"trust": None} == {
         "trust": None, "needs_attention": {}, "previous_window": {}, "verified": 0, "verified_late": 0,
-        "still_checking": {}, "systems": []}
+        "duplicates": 0, "still_checking": {}, "systems": []}
 
 
 def test_summary_judges_a_tool_by_its_saved_rule(db):
