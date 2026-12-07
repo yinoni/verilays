@@ -1,14 +1,23 @@
+import asyncio
+import dataclasses
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 
 import psycopg
 import pytest
 from click.testing import CliRunner
+from mcp import Client
+from psycopg.conninfo import make_conninfo
 
+import verilays
 from tests.conftest import DSN
 from tests.test_report import report, seed
+from tests.test_trust import HOUR, history
+from verilays import store
+from verilays import trust as trust_records
 from verilays.cli import main
-from verilays.mcp import connect_read_only, list_actions, summary
+from verilays.mcp import build_server, connect_read_only, list_actions, summary
 
 PAST_DEADLINE = 180  # seed's deadline is a minute after the action; its late window ends a minute after that
 
@@ -158,7 +167,7 @@ def test_summary_puts_each_action_in_one_place(db):
     seed(db, "create_booking", "pending")
     seed(db, "send_email", "missing", seconds_ago=PAST_DEADLINE)
 
-    tools = summary(DSN)
+    tools = summary(DSN)["tools"]
 
     assert tools["create_booking"]["verified"] == 2
     assert tools["create_booking"]["verified_late"] == 0
@@ -176,7 +185,7 @@ def test_summary_needs_attention_counts_equal_what_list_actions_returns(db):
     seed(db, "create_booking", "failed", error="RuntimeError('api down')")
     seed(db, "send_email", "expired", error="ConnectionError('smtp is down')")
 
-    for tool, counts in summary(DSN).items():
+    for tool, counts in summary(DSN)["tools"].items():
         for status, group in counts["needs_attention"].items():
             assert group["count"] == len(list_actions(DSN, status=[status], tool=tool)["actions"])
 
@@ -185,17 +194,18 @@ def test_summary_of_only_pending_actions_is_not_empty(db):
     seed(db, "create_booking", "pending")
     seed(db, "create_booking", "verified")  # before its deadline
 
-    assert summary(DSN) == {"create_booking": {
-        "needs_attention": {}, "verified": 0, "verified_late": 0,
-        "still_checking": {"pending": 1, "verified": 1},
-        "systems": ["postgres"]}}
+    tool = summary(DSN)["tools"]["create_booking"]
+
+    del tool["trust"]
+    assert tool == {"needs_attention": {}, "verified": 0, "verified_late": 0,
+                    "still_checking": {"pending": 1, "verified": 1}, "systems": ["postgres"]}
 
 
 def test_summary_since_leaves_an_older_action_out(db):
     seed(db, "create_booking", "missing", seconds_ago=2 * 3600)
     seed(db, "create_booking", "missing", seconds_ago=PAST_DEADLINE)
 
-    assert summary(DSN, since="1h")["create_booking"]["needs_attention"]["missing"]["count"] == 1
+    assert summary(DSN, since="1h")["tools"]["create_booking"]["needs_attention"]["missing"]["count"] == 1
 
 
 def test_summary_says_how_long_ago_each_status_began(db):
@@ -203,7 +213,7 @@ def test_summary_says_how_long_ago_each_status_began(db):
     seed(db, "create_booking", "missing")
     seed(db, "create_booking", "mismatch", seconds_ago=5 * 3600 + 40 * 60 + 10, evidence={"diff": {}})
 
-    needs_attention = summary(DSN)["create_booking"]["needs_attention"]
+    needs_attention = summary(DSN)["tools"]["create_booking"]["needs_attention"]
 
     assert needs_attention["missing"]["oldest"] == "2d 7h ago"
     assert needs_attention["mismatch"]["oldest"] == "5h 40m ago"
@@ -221,7 +231,7 @@ def test_summary_groups_a_status_by_the_fields_that_differed(db):
     seed(db, "create_booking", "missing", seconds_ago=PAST_DEADLINE)
     seed(db, "create_booking", "verified", seconds_ago=PAST_DEADLINE, evidence={"diff": room})
 
-    needs_attention = summary(DSN)["create_booking"]["needs_attention"]
+    needs_attention = summary(DSN)["tools"]["create_booking"]["needs_attention"]
 
     assert needs_attention["mismatch"]["count"] == 5
     by_field = needs_attention["mismatch"]["by_field"]
@@ -252,7 +262,7 @@ def failing_since_at(db, action_id):
 
 
 def by_field(since=None):
-    return summary(DSN, since=since)["create_booking"]["needs_attention"]["mismatch"]["by_field"]
+    return summary(DSN, since=since)["tools"]["create_booking"]["needs_attention"]["mismatch"]["by_field"]
 
 
 ROOM = {"room": {"expected": 4, "got": 5}}
@@ -309,7 +319,7 @@ def test_summary_says_which_systems_checked_each_tool(db):
     db.execute("UPDATE verilays_actions SET system = 'custom' WHERE action_id = %s", (moved,))
     seed(db, "send_email", "missing")
 
-    tools = summary(DSN)
+    tools = summary(DSN)["tools"]
 
     assert tools["create_booking"]["systems"] == ["custom", "postgres"]
     assert tools["send_email"]["systems"] == ["postgres"]
@@ -323,9 +333,9 @@ def test_summary_since_compares_with_the_window_before(db):
     seed(db, "create_booking", "missing", seconds_ago=3 * 3600)  # older than both: left out
     seed(db, "send_email", "missing", seconds_ago=90 * 60)  # recovered: nothing this hour
 
-    tools = summary(DSN, since="1h")
+    tools = summary(DSN, since="1h")["tools"]
 
-    assert list(tools["create_booking"])[:2] == ["needs_attention", "previous_window"]
+    assert list(tools["create_booking"])[:3] == ["trust", "needs_attention", "previous_window"]
     assert tools["create_booking"]["needs_attention"]["mismatch"]["count"] == 1
     assert "missing" not in tools["create_booking"]["needs_attention"]
     assert tools["create_booking"]["verified"] == 0
@@ -337,11 +347,97 @@ def test_summary_since_compares_with_the_window_before(db):
 def test_summary_without_since_has_no_previous_window(db):
     seed(db, "create_booking", "missing")
 
-    assert "previous_window" not in summary(DSN)["create_booking"]
+    assert "previous_window" not in summary(DSN)["tools"]["create_booking"]
 
 
-def test_summary_of_an_empty_store_is_empty(db):
-    assert summary(DSN) == {}
+def test_summary_of_an_empty_store_says_so(db):
+    assert summary(DSN) == {"agent": "no actions recorded", "tools": {}}
+
+
+def a_mixed_agent(db):
+    """One tool of each state, with an unknown on the trusted one."""
+    history(db, "book", ["verified"] * 49 + ["verified_late"], start=2 * HOUR)
+    history(db, "book", ["ambiguous"])
+    history(db, "refund", ["verified", "mismatch"])
+    history(db, "cancel", ["verified"])
+
+
+def test_each_tool_carries_the_same_trust_that_trusted_returns(db):
+    a_mixed_agent(db)
+
+    tools = summary(DSN)["tools"]
+
+    assert {name: tool["trust"] for name, tool in tools.items()} == {
+        name: dataclasses.asdict(verilays.trusted(name)) for name in ("book", "refund", "cancel")}
+    assert [tools[name]["trust"]["state"] for name in ("book", "refund", "cancel")] == [
+        "trusted", "not_trusted", "new"]
+    assert json.loads(json.dumps(tools)) == tools  # it goes over MCP as JSON
+
+
+def test_the_whole_agent_line_is_the_reports(db, monkeypatch):
+    a_mixed_agent(db)
+
+    assert summary(DSN)["agent"] == report(monkeypatch).splitlines()[0]
+
+
+def test_since_changes_the_counts_but_not_the_trust(db):
+    history(db, "refund", ["mismatch"], start=3 * DAY)  # nothing newer: outside any recent window
+    seed(db, "book", "missing", seconds_ago=PAST_DEADLINE)
+
+    everything, recent = summary(DSN), summary(DSN, since="1h")
+
+    assert recent["agent"] == everything["agent"]
+    assert recent["tools"]["refund"]["trust"] == everything["tools"]["refund"]["trust"]
+    assert recent["tools"]["refund"] | {"trust": None} == {
+        "trust": None, "needs_attention": {}, "previous_window": {}, "verified": 0, "verified_late": 0,
+        "still_checking": {}, "systems": []}
+
+
+def test_summary_judges_a_tool_by_its_saved_rule(db):
+    history(db, "book", ["verified", "verified"])
+    db.execute("""UPDATE verilays_actions SET trust = '{"needs": 2}'""")
+
+    trust = summary(DSN)["tools"]["book"]["trust"]
+
+    assert (trust["state"], trust["needs"]) == ("trusted", 2)
+
+
+def test_summary_reads_a_store_from_before_the_trust_column(db):
+    history(db, "book", ["verified"])
+    db.execute("ALTER TABLE verilays_actions DROP COLUMN trust")
+
+    assert summary(DSN)["tools"]["book"]["trust"]["needs"] == 50
+
+
+def test_an_action_recorded_while_the_summary_is_read_does_not_break_it(db, monkeypatch):
+    history(db, "book", ["verified"])
+    read_all = trust_records.read_all
+
+    def read_all_then_record(conn):
+        records = read_all(conn)
+        seed(db, "new_tool", "missing", seconds_ago=PAST_DEADLINE,
+             evidence={"diff": {"room": {"expected": 1, "got": 2}}})
+        return records
+
+    monkeypatch.setattr(trust_records, "read_all", read_all_then_record)
+
+    assert list(summary(DSN)["tools"]) == ["book"]  # the whole answer is from one moment
+
+
+def test_the_store_connection_keeps_the_dsns_own_options(db):
+    db.execute("CREATE SCHEMA mcp_app")
+    try:
+        dsn = make_conninfo(DSN, options="-c search_path=mcp_app")
+        store.create_table(dsn)
+        store.insert_action(dsn, "in_the_schema", "postgres", {"room": 1}, None)
+
+        assert list(summary(dsn)["tools"]) == ["in_the_schema"]
+        assert [a["tool"] for a in list_actions(dsn, include_pending=True, status=["pending"])["actions"]] == [
+            "in_the_schema"]
+        with connect_read_only(dsn) as conn, pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            conn.execute("DELETE FROM verilays_actions")
+    finally:
+        db.execute("DROP SCHEMA mcp_app CASCADE")
 
 
 def test_the_store_connection_refuses_writes(db):
@@ -367,3 +463,31 @@ def test_mcp_without_the_extra_says_to_install_it(monkeypatch):
 
     assert result.exit_code != 0
     assert "verilays[mcp]" in result.output
+
+
+def over_mcp(tool, arguments):
+    """Call a tool through the server, as an agent's client does."""
+    async def call():
+        async with Client(build_server(DSN)) as client:
+            return await client.call_tool(tool, arguments)
+
+    return asyncio.run(call())
+
+
+@pytest.mark.parametrize("tool,arguments,reason", [
+    ("summary", {"since": "yesterday"}, "since must be a duration like '1h' or an ISO timestamp, got 'yesterday'"),
+    ("list_actions", {"limit": 0}, "limit must be a whole number of at least 1, got 0"),
+])
+def test_a_bad_argument_tells_the_agent_what_was_wrong(db, tool, arguments, reason):
+    result = over_mcp(tool, arguments)
+
+    assert result.is_error
+    assert reason in result.content[0].text
+
+
+def test_the_server_returns_the_summary_with_the_trust(db):
+    history(db, "book", ["mismatch"])
+
+    answer = json.loads(over_mcp("summary", {}).content[0].text)
+
+    assert answer["tools"]["book"]["trust"]["state"] == "not_trusted"

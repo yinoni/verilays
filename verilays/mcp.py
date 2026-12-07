@@ -1,9 +1,10 @@
+import dataclasses
 from datetime import datetime, timezone
 
 import psycopg
 from psycopg.rows import dict_row
 
-from verilays import parse_duration
+from verilays import parse_duration, trust
 from verilays.report import NEEDS_ATTENTION, attention_line
 from verilays.store import FINAL
 
@@ -32,14 +33,27 @@ LIST_ACTIONS_DESCRIPTION = (
 )
 
 SUMMARY_DESCRIPTION = (
-    "What each tool's actions came to, e.g. {\"create_booking\": {\"needs_attention\": {\"missing\":"
+    "Which tools can be relied on, and what each tool's actions came to, e.g. {\"agent\": \"95 of 100 clean"
+    " across 2 tools: 1 trusted, 1 not trusted, 0 new\", \"tools\": {\"create_booking\": {\"trust\":"
+    " {\"state\": \"not_trusted\", \"reason\": \"mismatch on 3 Dec, action 6b909e47: 5 failures in the last"
+    " 50, allows 0\", \"clean\": 45, \"failures\": 5, \"unknown\": 0, \"needs\": 50, \"allowed_failures\": 0,"
+    " ...}, \"needs_attention\": {\"missing\":"
     " {\"count\": 2, \"oldest\": \"2d 7h ago\"}, \"mismatch\": {\"count\": 5, \"oldest\": \"40m ago\","
     " \"by_field\": {\"room\": {\"count\": 5, \"failing_since\": \"40m ago\","
     " \"failing_since_at\": \"2026-12-01T09:20:00+00:00\", \"example_action_id\": \"...\"}}}}, \"previous_window\":"
     " {\"mismatch\": 0}, \"verified\": 40, \"verified_late\": 2,"
     " \"still_checking\": {\"pending\": 1, \"mismatch\": 1},"
-    " \"systems\": [\"postgres\"]}}. Every action is counted once, in needs_attention, verified,"
+    " \"systems\": [\"postgres\"]}}}. Every action is counted once, in needs_attention, verified,"
     " verified_late or still_checking."
+    " agent: one line for the whole agent."
+    " trust: whether the tool can be relied on, the same answer verilays.trusted() gives, under the rule saved with the tool's newest action. state is"
+    " trusted, not_trusted or new (nothing failed, but fewer than needs actions counted: not trusted yet)."
+    " It looks at the newest needs counted actions and allows allowed_failures of them to fail."
+    " Toward trust, verified and verified_late are clean; mismatch, missing, failed and any duplicate"
+    " are failures; ambiguous, expired and check_error are unknown, shown and not counted; pending and"
+    " verdicts that can still change aren't counted yet, so a trusted tool can have a failure waiting in"
+    " still_checking. trust.since is the start date of the tool's rule, not this call's since: since"
+    " never changes trust, and every tool is listed even with nothing newer than since."
     " needs_attention: final verdicts that went wrong, by status; each count equals what list_actions"
     " returns with that status and tool and the same since. oldest is how long ago the oldest of a status"
     " was recorded: hours or days means it has been stuck, minutes means a new problem. by_field, on a"
@@ -62,7 +76,8 @@ SUMMARY_DESCRIPTION = (
     " turn verified_late, so neither is broken yet."
     " systems: where the tool's actions were checked (postgres, google_calendar, or a custom check's"
     " system name)."
-    " When you report to the user: lead with each tool's needs_attention and compare it with"
+    " When you report to the user: give the agent line, then lead with the tools that aren't trusted"
+    " (not_trusted first, with trust.reason, then new). For each, give needs_attention and compare it with"
     " previous_window (5 mismatches against 0 before means something just broke, 5 against 5 is how it"
     " usually is, problems only in previous_window mean the tool recovered); name the by_field field as"
     " the likely cause, new breaks (recent failing_since) before old ones; say when oldest is old; when several tools on the same system fail the same way,"
@@ -77,7 +92,10 @@ SUMMARY_DESCRIPTION = (
 
 def connect_read_only(dsn):
     # Postgres refuses writes on this connection even if the DSN's user is allowed to write.
-    return psycopg.connect(dsn, row_factory=dict_row, options="-c default_transaction_read_only=on")
+    # Set on the connection, not passed as options=, which would replace the DSN's own (a search_path, say).
+    conn = psycopg.connect(dsn, row_factory=dict_row)
+    conn.read_only = True
+    return conn
 
 
 def list_actions(dsn, status=None, tool=None, run_id=None, since=None, include_pending=False, limit=LIMIT):
@@ -127,10 +145,10 @@ def list_actions(dsn, status=None, tool=None, run_id=None, since=None, include_p
 
 
 def summary(dsn, since=None):
-    """{tool: {"needs_attention": {status: {"count", "oldest", "by_field"?}}, "verified": n,
-    "verified_late": n, "still_checking": {status: n}, "systems": [...],
-    "previous_window"?: {status: n}}}, each action counted once. by_field is there only for
-    diffs; previous_window only with since."""
+    """{"agent": line, "tools": {tool: {"trust": {...}, "needs_attention": {status: {"count", "oldest",
+    "by_field"?}}, "verified": n, "verified_late": n, "still_checking": {status: n}, "systems": [...],
+    "previous_window"?: {status: n}}}}, each action counted once. by_field is there only for
+    diffs; previous_window only with since. trust is the tool's record, whatever since is."""
     if since is None:
         where, current, values = "TRUE", "TRUE", {}
     else:
@@ -140,6 +158,9 @@ def summary(dsn, since=None):
         values = {"start": _since_time(since)}
 
     with connect_read_only(dsn) as conn:
+        # One snapshot for every query, so an action recorded meanwhile can't be in one and not another.
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        records = trust.read_all(conn)
         rows = conn.execute(
             f"SELECT a.action_type AS tool, a.status, {FINAL} AS final, {current} AS current, count(*) AS n,"
             " now() - min(a.created_at) AS age, array_agg(DISTINCT a.system) AS systems"
@@ -189,11 +210,12 @@ def summary(dsn, since=None):
             values,
         ).fetchall()
 
-    tools = {}
+    # Every tool is listed, so one that isn't trusted can't drop out of a short since.
+    tools = {name: {"trust": dataclasses.asdict(record), "needs_attention": {},
+                    **({"previous_window": {}} if since else {}),
+                    "verified": 0, "verified_late": 0, "still_checking": {}, "systems": []}
+             for name, record in records.items()}
     for row in rows:
-        if row["tool"] not in tools:
-            tools[row["tool"]] = {"needs_attention": {}, **({"previous_window": {}} if since else {}),
-                                  "verified": 0, "verified_late": 0, "still_checking": {}, "systems": []}
         tool = tools[row["tool"]]
         tool["systems"] = sorted(set(tool["systems"]) | set(row["systems"]))
         if not row["current"]:
@@ -215,7 +237,8 @@ def summary(dsn, since=None):
             "failing_since_at": started.isoformat() if started else None,
             "example_action_id": str(row["example"]),
         }
-    return tools
+    agent = trust.summary_line(records.values()) if records else "no actions recorded"
+    return {"agent": agent, "tools": tools}
 
 
 def _ago(age):
@@ -264,8 +287,21 @@ def _shape(row):
 
 def serve(dsn):
     """Run the MCP server on stdio until the client closes it."""
+    build_server(dsn).run()
+
+
+def build_server(dsn):
     from mcp.server.mcpserver import MCPServer  # optional: pip install verilays[mcp]
+    from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import ToolAnnotations
+
+    def answer(function, **arguments):
+        # The server keeps a crash's text to itself. A bad argument is not one: say what was wrong,
+        # so the agent can ask again.
+        try:
+            return function(dsn, **arguments)
+        except ValueError as e:
+            raise ToolError(str(e)) from None
 
     server = MCPServer("verilays")
 
@@ -273,12 +309,12 @@ def serve(dsn):
                  annotations=ToolAnnotations(read_only_hint=True))
     def list_actions_tool(status: list[str] | None = None, tool: str | None = None, run_id: str | None = None,
                           since: str | None = None, include_pending: bool = False, limit: int = LIMIT) -> dict:
-        return list_actions(dsn, status=status, tool=tool, run_id=run_id, since=since,
-                            include_pending=include_pending, limit=limit)
+        return answer(list_actions, status=status, tool=tool, run_id=run_id, since=since,
+                      include_pending=include_pending, limit=limit)
 
     @server.tool(name="summary", description=SUMMARY_DESCRIPTION,
                  annotations=ToolAnnotations(read_only_hint=True))
     def summary_tool(since: str | None = None) -> dict:
-        return summary(dsn, since=since)
+        return answer(summary, since=since)
 
-    server.run()
+    return server

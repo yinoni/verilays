@@ -1429,6 +1429,7 @@ mcp = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "mcp" },
     { name = "opentelemetry-sdk" },
     { name = "pytest" },
 ]
@@ -1447,6 +1448,7 @@ provides-extras = ["langfuse", "mcp"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "mcp", specifier = ">=2.3" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.2" },
     { name = "pytest", specifier = ">=8" },
 ]

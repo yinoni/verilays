@@ -237,7 +237,7 @@ def test_the_summary_counts_verified_late_apart_and_keeps_an_in_window_missing_c
     seed(db, "create_booking", "missing", seconds_ago=90)  # inside its late window: can still turn verified_late
     seed(db, "create_booking", "missing", seconds_ago=3600)
 
-    tool = summary(DSN)["create_booking"]
+    tool = summary(DSN)["tools"]["create_booking"]
 
     assert tool["verified_late"] == 1
     assert tool["verified"] == 0
