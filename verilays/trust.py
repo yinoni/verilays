@@ -105,8 +105,8 @@ def saved_rule(conn, tool):
 class TrustRecord:
     """True only when the tool is trusted, so `if verilays.trusted("issue_refund"):` reads as it runs.
 
-    The counts are over the newest `needs` counted actions. last_failure ({"status", "action_id", "at"})
-    and clean_since look no further back than those.
+    The counts are over the newest `needs` counted actions, and last_failure ({"status", "action_id", "at"})
+    looks no further back than those. clean_since is when the current clean run began, however long ago.
     """
     state: str  # "trusted", "not_trusted" or "new"
     reason: str
@@ -147,7 +147,25 @@ def read(conn, tool, rule=None):
         " FROM verilays_actions a WHERE a.action_type = %s" + (" AND a.created_at >= %s" if start else ""),
         (tool, start) if start else (tool,),
     ).fetchone()
-    return _judge(window, others["unknown"], others["waiting"], rule)
+    record = _judge(window, others["unknown"], others["waiting"], rule)
+    if len(window) == rule.needs and not record.failures:  # the clean run may go back further than these
+        record = dataclasses.replace(record, clean_since=_clean_run_start(conn, tool, rule).isoformat())
+    return record
+
+
+def _clean_run_start(conn, tool, rule):
+    """When the first counted action after the tool's newest failure was recorded."""
+    counted = f"FROM verilays_actions a WHERE a.action_type = %s AND {_COUNTED}" + (
+        " AND a.created_at >= %s" if rule.since else "")
+    values = (tool, *([rule.since] if rule.since else []))
+    # shortcut: with no failure this reads back through the tool's whole history (about 60 ms per million
+    # actions); add an index on failures if trusted() gets near its timeout.
+    return conn.execute(
+        f"SELECT a.created_at {counted} AND a.created_at >"
+        f" COALESCE((SELECT max(a.created_at) {counted} AND {_FAILURE}), '-infinity')"
+        " ORDER BY a.created_at LIMIT 1",
+        values * 2,
+    ).fetchone()["created_at"]
 
 
 def read_all(conn):

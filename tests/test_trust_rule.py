@@ -105,6 +105,17 @@ def test_a_since_in_the_future_counts_nothing(db):
     assert (record.state, record.clean, record.failures, record.unknown) == ("new", 0, 0, 0)
 
 
+def test_the_clean_run_does_not_reach_back_before_since(db):
+    seed(db, "book", "verified", seconds_ago=3 * 24 * 3600)
+    after = seed(db, "book", "verified", seconds_ago=7200)
+    seed(db, "book", "verified", seconds_ago=3600)
+    declare(needs=1, since=(NOW - datetime.timedelta(days=1)).isoformat())
+
+    started = db.execute("SELECT created_at FROM verilays_actions WHERE action_id = %s", (after,)).fetchone()
+
+    assert verilays.trusted("book").clean_since == started["created_at"].isoformat()
+
+
 def test_unknowns_before_since_are_not_shown(db):
     history(db, "book", ["expired"], start=3 * 24 * HOUR)
     history(db, "book", ["expired"])
