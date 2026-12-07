@@ -26,6 +26,9 @@ _COUNTED = f"{FINAL} AND ({_FAILURE} OR a.status IN ('verified', 'verified_late'
 # (a restarted worker checks it again) and is shown all the same.
 _UNKNOWN = (f"a.duplicate_of IS NULL AND (a.status = 'check_error'"
             f" OR (a.status IN ('ambiguous', 'expired') AND {FINAL}))")
+# Pending, and a verdict that can still change. It isn't counted yet, but it may become a failure.
+# A check_error is unknown instead, unless it repeats an earlier action: that one will count as a failure.
+_WAITING = f"(a.status <> 'check_error' OR a.duplicate_of IS NOT NULL) AND NOT {FINAL}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -111,6 +114,7 @@ class TrustRecord:
     clean: int = 0
     failures: int = 0
     unknown: int = 0
+    waiting: int = 0
     needs: int = NEEDS
     allowed_failures: int = ALLOWED_FAILURES
     since: str | None = None
@@ -136,14 +140,15 @@ def read(conn, tool, rule=None):
         " ORDER BY a.created_at DESC, a.action_id LIMIT %s",
         (tool, *([rule.since] if rule.since else []), rule.needs),
     ).fetchall()
-    # Unknowns from the same stretch of time as the window; all since the start while it isn't full.
+    # Unknown and waiting actions from the same stretch of time as the window; all since the start while
+    # it isn't full. An older one can't change the verdict, whatever it turns out to be.
     start = window[-1]["created_at"] if len(window) == rule.needs else rule.since
-    unknown = conn.execute(
-        f"SELECT count(*) AS n FROM verilays_actions a WHERE a.action_type = %s AND {_UNKNOWN}"
-        + (" AND a.created_at >= %s" if start else ""),
+    others = conn.execute(
+        f"SELECT count(*) FILTER (WHERE {_UNKNOWN}) AS unknown, count(*) FILTER (WHERE {_WAITING}) AS waiting"
+        " FROM verilays_actions a WHERE a.action_type = %s" + (" AND a.created_at >= %s" if start else ""),
         (tool, start) if start else (tool,),
-    ).fetchone()["n"]
-    return _judge(window, unknown, rule)
+    ).fetchone()
+    return _judge(window, others["unknown"], others["waiting"], rule)
 
 
 def read_all(conn):
@@ -177,7 +182,7 @@ def summary_line(records):
     return f"{clean:,} of {counted:,} clean across {_plural(len(records), 'tool')}: {states}"
 
 
-def _judge(window, unknown, rule):
+def _judge(window, unknown, waiting, rule):
     """window: the newest counted actions, newest first."""
     needs, allowed_failures = rule.needs, rule.allowed_failures
     failed = [row for row in window if row["failure"]]
@@ -198,7 +203,7 @@ def _judge(window, unknown, rule):
         reason = f"{clean} of the last {len(window)} clean"
 
     return TrustRecord(
-        state, reason, clean=clean, failures=len(failed), unknown=unknown, needs=needs,
+        state, reason, clean=clean, failures=len(failed), unknown=unknown, waiting=waiting, needs=needs,
         allowed_failures=allowed_failures, since=rule.since.isoformat() if rule.since else None,
         last_failure={"status": _label(last), "action_id": str(last["action_id"]),
                       "at": last["created_at"].isoformat()} if last else None,

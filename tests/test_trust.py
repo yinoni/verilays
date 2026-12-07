@@ -96,6 +96,7 @@ def test_ambiguous_expired_and_check_error_are_unknown_and_move_nothing(db):
     record = verilays.trusted("book")
 
     assert (record.state, record.clean, record.failures, record.unknown) == ("trusted", 50, 0, 3)
+    assert record.waiting == 0  # a check_error is unknown, not waiting
 
 
 def test_verdicts_that_can_still_change_are_left_out(db):
@@ -105,7 +106,30 @@ def test_verdicts_that_can_still_change_are_left_out(db):
 
     record = verilays.trusted("book")
 
-    assert (record.state, record.clean, record.failures) == ("new", 0, 0)
+    assert (record.state, record.clean, record.failures, record.waiting) == ("new", 0, 0, 4)
+
+
+def test_the_report_says_how_many_actions_are_still_waiting_next_to_the_score(db, monkeypatch):
+    history(db, "refund", ["verified", "verified"])
+    seed(db, "refund", "mismatch")  # just recorded: it can still become a failure, or verified_late
+
+    assert "2/2, 1 waiting" in report(monkeypatch).splitlines()[1]
+
+
+def test_a_repeat_the_worker_could_not_check_is_waiting_because_it_will_count_as_a_failure(db):
+    [first, *_] = history(db, "book", ["verified"] * 50, start=2 * HOUR)
+    seed(db, "book", "check_error", duplicate_of=first, seconds_ago=HOUR)
+
+    record = verilays.trusted("book")
+
+    assert (record.state, record.unknown, record.waiting) == ("trusted", 0, 1)
+
+
+def test_an_action_older_than_the_ones_judged_is_not_waited_for(db):
+    seed(db, "book", "pending", seconds_ago=2 * HOUR)  # whatever it turns out to be, 50 newer ones are judged
+    history(db, "book", ["verified"] * 50)
+
+    assert verilays.trusted("book").waiting == 0
 
 
 def test_one_tools_failures_do_not_count_against_another(db):
