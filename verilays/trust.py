@@ -145,6 +145,12 @@ def read(conn, tool, rule=None):
     return _judge(window, unknown, rule)
 
 
+def read_all(conn):
+    """{tool: record} for every tool in the store, by name, each under its saved rule."""
+    rows = conn.execute("SELECT DISTINCT action_type FROM verilays_actions").fetchall()
+    return {tool: read(conn, tool) for tool in sorted(row["action_type"] for row in rows)}
+
+
 def read_with_timeout(dsn, tool, seconds, rule=None):
     """The record over a read-only connection that gives up on a store that is slow or silent."""
     # Set on the connection, not passed as options=, which would replace the DSN's own (a search_path, say).

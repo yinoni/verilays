@@ -23,6 +23,8 @@ Put the Verilays decorator directly on the function, under any framework decorat
 
 What each status means: see "Statuses" in the README.
 
+`verilays report` and the MCP server's `summary` also say whether each tool can be relied on. Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet. A question to try over MCP: "Which tools can I rely on?" The rule and its settings are in the README, under "Trust per tool".
+
 ## Working on Verilays itself
 
 ```

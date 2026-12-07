@@ -202,7 +202,11 @@ For any other MCP client, `pip install "verilays[mcp]"` and point it at the comm
 
 Its tool `list_actions` returns the same actions `verilays report` lists under "Needs attention", newest first, at most 50. It leaves out verdicts that can still change, such as a `mismatch` before its deadline or a `missing` inside its late window. Each action has a `reason` (the report's line), the `diff`, the saved `params`, and the `run_id` and `span_id` of the trace.
 
-Its tool `summary` gives each tool's counts: what needs attention by status, how many verified, and what's still being checked. For a `mismatch`, `by_field` names the fields that differed, with `failing_since`, when each field started failing, so a new break stands out from an old one. `since` (e.g. `"1h"`) compares it with the window before.
+Its tool `summary` answers "which tools can I rely on?": one line for the whole agent, and each tool's trust, the same answer [`verilays.trusted()`](#trust-per-tool) gives. Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet.
+
+To try it by hand, point the server at your store and ask your agent: *"Which tools can I rely on, and why not the others?"*
+
+It also gives each tool's counts: what needs attention by status, how many verified, and what's still being checked. For a `mismatch`, `by_field` names the fields that differed, with `failing_since`, when each field started failing, so a new break stands out from an old one. `since` (e.g. `"1h"`) compares it with the window before. It never changes trust.
 
 `uvx` reuses the version it installed first. To update to the newest release, run `uvx --refresh --from "verilays[mcp]" verilays mcp` once.
 
@@ -264,7 +268,7 @@ if not record:                             # true only when trusted
 
 `record.state` is `"trusted"`, `"not_trusted"` or `"new"`, and the record also has the counts and the last failure. The call never raises. If the history can't be read within a second (`timeout="3s"` changes that), the answer is not trusted. It waits for the database on the calling thread, so in async code run it with `asyncio.to_thread`. Verilays never blocks or approves anything itself.
 
-To see it by hand, run the [demo](#demo): its report opens with the trust of each tool, and `create_booking` is not trusted. Then add `trust={"needs": 5, "allowed_failures": 2}` to its decorator in `examples/bookings_demo/__main__.py` and run it again: with two failures allowed, it reads `trusted`.
+To see it by hand, run the [demo](#demo): its report opens with the trust of each tool, and `create_booking` is not trusted. Then add `trust={"needs": 5, "allowed_failures": 3}` to its decorator in `examples/bookings_demo/__main__.py` and run it again: with three failures allowed, it reads `trusted`, and still does a minute later, when the missing and the mismatched booking count against it too.
 
 ## How it works
 

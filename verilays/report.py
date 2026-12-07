@@ -22,7 +22,7 @@ def report(dsn):
         ).fetchall()
         if not counts:
             return "no actions recorded"
-        records = {tool: trust.read(conn, tool) for tool in sorted({row["action_type"] for row in counts})}
+        records = trust.read_all(conn)
         # seconds_after: how long after the action it duplicates; NULL when it isn't a duplicate.
         attention = conn.execute(
             "SELECT a.*, extract(epoch FROM a.created_at - first.created_at) AS seconds_after"
