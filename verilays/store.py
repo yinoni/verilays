@@ -62,13 +62,31 @@ ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS trust jsonb
 _jsonb = partial(Jsonb, dumps=partial(json.dumps, default=str))
 
 
+# What a store may be missing, by the name the column or index has once it is there.
+UPGRADES = {"verilays_actions_type_created": CREATE_INDEX, "checker_version": ADD_CHECKER_VERSION, "trust": ADD_TRUST}
+
+PRESENT = """
+SELECT attname FROM pg_attribute WHERE attrelid = 'verilays_actions'::regclass AND NOT attisdropped
+UNION ALL
+SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+ WHERE i.indrelid = 'verilays_actions'::regclass
+"""
+
+
 def create_table(dsn):
+    """Create the action table, or add what an older one lacks. A store that is up to date takes no lock,
+    so the app's start never waits behind a query or a worker that is using the table.
+    """
     try:
-        with psycopg.connect(dsn) as conn:
+        with psycopg.connect(dsn, connect_timeout=5) as conn:
+            # An upgrade needs the table to itself for a moment. Give up rather than hold up the app, and
+            # every write queued behind this request; the next start tries again.
+            conn.execute("SET LOCAL lock_timeout = '2s'")
             conn.execute(CREATE_TABLE)
-            conn.execute(CREATE_INDEX)
-            conn.execute(ADD_CHECKER_VERSION)
-            conn.execute(ADD_TRUST)
+            present = {name for (name,) in conn.execute(PRESENT)}
+            for name, statement in UPGRADES.items():
+                if name not in present:
+                    conn.execute(statement)
     except Exception as e:
         log.warning("failed to create verilays tables: %s", e)
 
