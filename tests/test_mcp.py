@@ -455,6 +455,37 @@ def test_the_store_connection_keeps_the_dsns_own_options(db):
         db.execute("DROP SCHEMA mcp_app CASCADE")
 
 
+def said_over_mcp(tool, arguments, dsn=DSN):
+    return over_mcp(tool, arguments, dsn).content[0].text
+
+
+def test_a_dsn_that_makes_no_sense_tells_the_agent_so():
+    assert "couldn't read the action store" in said_over_mcp("summary", {}, dsn="not-a-connection-string")
+
+
+def test_a_since_too_large_to_count_is_refused_like_any_bad_one(db):
+    assert "since must be" in said_over_mcp("summary", {"since": "99999999999h"})
+
+
+def test_a_user_who_may_not_read_the_table_is_told_to_grant_it(db):
+    db.execute("DROP ROLE IF EXISTS mcp_no_grant")
+    db.execute("CREATE ROLE mcp_no_grant LOGIN PASSWORD 'x'")
+    try:
+        text = said_over_mcp("summary", {}, dsn=make_conninfo(DSN, user="mcp_no_grant", password="x"))
+    finally:
+        db.execute("DROP ROLE mcp_no_grant")
+
+    assert "grant it SELECT" in text
+
+
+def test_a_query_the_store_cancels_is_not_called_unreachable(db):
+    with psycopg.connect(DSN) as holder:
+        holder.execute("LOCK TABLE verilays_actions IN ACCESS EXCLUSIVE MODE")
+        text = said_over_mcp("summary", {}, dsn=make_conninfo(DSN, options="-c statement_timeout=300ms"))
+
+    assert "took too long" in text
+
+
 def test_the_store_connection_refuses_writes(db):
     with connect_read_only(DSN) as conn:
         with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
