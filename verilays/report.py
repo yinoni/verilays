@@ -41,9 +41,13 @@ def report(dsn):
 
 
 def _trust_section(records):
-    """One line for the whole agent, then each tool's state, clean/counted score and reason."""
+    """One line for the whole agent, then each tool's state, clean/counted score and reason.
+
+    The score says how many actions are unknown, and how many are still waiting for a final verdict.
+    """
     scores = {tool: f"{record.clean}/{record.clean + record.failures}"
               + (f", {record.unknown} unknown" if record.unknown else "")
+              + (f", {record.waiting} waiting" if record.waiting else "")
               for tool, record in records.items()}
     tool_width = max(len(tool) for tool in records)
     score_width = max(len(score) for score in scores.values())

@@ -207,7 +207,7 @@ The body's `text` explains what happened in plain sentences, so a Slack incoming
 }
 ```
 
-It also carries the counts (`clean`, `failures`, `unknown`), the rule (`needs`, `allowed_failures`, `since`), `last_failure` and `clean_since`. It has no `action_id` or `status`, so if your code reads those, check for `event` first: a message your endpoint rejects is sent again on every pass.
+It also carries the counts (`clean`, `failures`, `unknown`, `waiting`), the rule (`needs`, `allowed_failures`, `since`), `last_failure` and `clean_since`. It has no `action_id` or `status`, so if your code reads those, check for `event` first: a message your endpoint rejects is sent again on every pass.
 
 You get one message each time a tool loses trust, earns it, or goes from new to not trusted. The first time the worker watches your store it only notes where each tool stands, so upgrading is quiet. A tool you add later starts as new, so you hear about it if it fails or earns trust. If the webhook is down while a tool changes and changes back, there's nothing left to say and no trust message is sent; the failure message still is.
 
@@ -301,9 +301,9 @@ What counts:
 | clean | `verified`, `verified_late` |
 | failure | `mismatch`, `missing`, `failed`, and any duplicate, even a verified one |
 | unknown (shown, not counted) | `ambiguous`, `expired`, `check_error` |
-| not counted yet | `pending`, and a verdict that can still change |
+| waiting (shown, not counted yet) | `pending`, and a verdict that can still change |
 
-So a failure counts when it's final: a `mismatch` or `missing` shows under "Needs attention" right away, and counts against the tool once its late window ends (twice the deadline).
+So a failure counts when it's final: a `mismatch` or `missing` shows under "Needs attention" right away, and counts against the tool once its late window ends (twice the deadline). Until then the score says how many are still waiting, as in `50/50, 1 waiting`, so `trusted` next to a number waiting can still change.
 
 Your app can ask too, for example to send refunds to a person while that tool isn't trusted:
 
