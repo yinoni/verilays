@@ -33,7 +33,7 @@ LIST_ACTIONS_DESCRIPTION = (
 )
 
 SUMMARY_DESCRIPTION = (
-    "Which tools can be relied on, and what each tool's actions came to, e.g. {\"agent\": \"46 of 51 clean"
+    "Which tools can be relied on, and what each tool's actions came to, e.g. {\"agent\": \"95 of 100 clean"
     " across 2 tools: 1 trusted, 1 not trusted, 0 new\", \"tools\": {\"create_booking\": {\"trust\":"
     " {\"state\": \"not_trusted\", \"reason\": \"mismatch on 3 Dec, action 6b909e47: 5 failures in the last"
     " 50, allows 0\", \"clean\": 45, \"failures\": 5, \"unknown\": 0, \"needs\": 50, \"allowed_failures\": 0,"
@@ -46,7 +46,7 @@ SUMMARY_DESCRIPTION = (
     " \"systems\": [\"postgres\"]}}}. Every action is counted once, in needs_attention, verified,"
     " verified_late or still_checking."
     " agent: one line for the whole agent."
-    " trust: whether the tool can be relied on, the same answer verilays.trusted() gives. state is"
+    " trust: whether the tool can be relied on, the same answer verilays.trusted() gives, under the rule saved with the tool's newest action. state is"
     " trusted, not_trusted or new (nothing failed, but fewer than needs actions counted: not trusted yet)."
     " It looks at the newest needs counted actions and allows allowed_failures of them to fail."
     " Toward trust, verified and verified_late are clean; mismatch, missing, failed and any duplicate"
