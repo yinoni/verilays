@@ -29,7 +29,7 @@ def test_init_creates_table_with_every_spec_column_and_is_idempotent(db):
     assert set(columns) == {
         "action_id", "run_id", "span_id", "action_type", "system", "entity_key", "params", "result",
         "error", "status", "evidence", "check", "checker_version", "duplicate_of", "attempts", "next_check_at",
-        "deadline_at", "notified", "created_at", "updated_at", "trust",
+        "deadline_at", "notified", "otel_exported", "created_at", "updated_at", "trust",
     }
     assert columns["run_id"] == columns["span_id"] == columns["duplicate_of"] == columns["check"] == "YES"
     assert columns["checker_version"] == "YES"  # rows with no verdict yet keep NULL
@@ -391,6 +391,15 @@ def test_init_gives_up_on_a_busy_table_instead_of_hanging_the_app(db, caplog):
 
     assert db.execute("SELECT to_jsonb(1) FROM information_schema.columns"
                       " WHERE table_name = 'verilays_actions' AND column_name = 'trust'").fetchone()
+
+
+def test_init_adds_the_export_column_to_a_store_from_before_the_export(db):
+    db.execute("ALTER TABLE verilays_actions DROP COLUMN otel_exported")
+
+    verilays.init(DSN)
+
+    assert db.execute("SELECT 1 AS here FROM information_schema.columns"
+                      " WHERE table_name = 'verilays_actions' AND column_name = 'otel_exported'").fetchone()
 
 
 def test_init_does_not_hang_on_a_store_that_never_answers():
