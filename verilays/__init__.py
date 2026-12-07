@@ -1,9 +1,11 @@
+import contextlib
 import dataclasses
 import datetime
 import functools
 import inspect
 import logging
 import re
+import socket
 import threading
 from collections.abc import Callable
 
@@ -53,12 +55,19 @@ def trusted(tool_name: str, *, timeout: str = "1s") -> trust_records.TrustRecord
     if dsn is None:
         return trust_records.unreadable("verilays.init(dsn) was never called")
 
-    answer = []
+    answer, lines = [], []
+    given_up = threading.Event()
+
+    def connected(line):
+        lines.append(line)
+        if given_up.is_set():  # it took so long to connect that nobody is waiting any more
+            raise TimeoutError("connected after the timeout")
 
     def read():
         try:
             # A tool this process doesn't decorate is judged by its saved rule.
-            answer.append(trust_records.read_with_timeout(dsn, tool_name, seconds, rules.get(tool_name)))
+            answer.append(trust_records.read_with_timeout(dsn, tool_name, seconds, rules.get(tool_name),
+                                                          connected))
         except Exception as e:
             log.warning("couldn't read the history of %s: %s", tool_name, e)
 
@@ -67,6 +76,13 @@ def trusted(tool_name: str, *, timeout: str = "1s") -> trust_records.TrustRecord
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         reader.join(seconds)
+        if reader.is_alive():
+            # A network that went silent would hold the read, in the customer's app, until TCP gives up
+            # hours later. Shutting the socket down ends it now; statement_timeout can't, from the far side.
+            given_up.set()
+            for line in lines:
+                with contextlib.suppress(OSError):
+                    line.shutdown(socket.SHUT_RDWR)
     except Exception as e:  # e.g. no thread left to start
         log.warning("couldn't read the history of %s: %s", tool_name, e)
     return answer[0] if answer else trust_records.unreadable("couldn't read the history")
