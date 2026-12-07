@@ -204,9 +204,9 @@ Its tool `list_actions` returns the same actions `verilays report` lists under "
 
 Its tool `summary` answers "which tools can I rely on?": one line for the whole agent, and each tool's trust, the same answer [`verilays.trusted()`](#trust-per-tool) gives (after you change a tool's rule, from its next action). Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet.
 
-To try it by hand, point the server at your store and ask your agent: *"Which tools can I rely on, and why not the others?"*
+To try it by hand, point the server at your store and ask your agent: *"Ask Verilays which of my agent's tools I can rely on, and why not the others."* Name Verilays, or a coding agent may think you mean its own tools.
 
-It also gives each tool's counts: what needs attention by status, how many verified, and what's still being checked. For a `mismatch`, `by_field` names the fields that differed, with `failing_since`, when each field started failing, so a new break stands out from an old one. `since` (e.g. `"1h"`) compares it with the window before. It never changes trust.
+It also gives each tool's counts: what needs attention by status, how many verified, how many repeated an earlier action, and what's still being checked. For a `mismatch`, `by_field` names the fields that differed, with `failing_since`, when each field started failing, so a new break stands out from an old one. `since` (e.g. `"1h"`) compares it with the window before. It never changes trust.
 
 `uvx` reuses the version it installed first. To update to the newest release, run `uvx --refresh --from "verilays[mcp]" verilays mcp` once.
 

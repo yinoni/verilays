@@ -41,10 +41,16 @@ SUMMARY_DESCRIPTION = (
     " {\"count\": 2, \"oldest\": \"2d 7h ago\"}, \"mismatch\": {\"count\": 5, \"oldest\": \"40m ago\","
     " \"by_field\": {\"room\": {\"count\": 5, \"failing_since\": \"40m ago\","
     " \"failing_since_at\": \"2026-12-01T09:20:00+00:00\", \"example_action_id\": \"...\"}}}}, \"previous_window\":"
-    " {\"mismatch\": 0}, \"verified\": 40, \"verified_late\": 2,"
+    " {\"mismatch\": 0}, \"verified\": 40, \"verified_late\": 2, \"duplicates\": 1,"
     " \"still_checking\": {\"pending\": 1, \"mismatch\": 1},"
     " \"systems\": [\"postgres\"]}}}. Every action is counted once, in needs_attention, verified,"
     " verified_late or still_checking."
+    " What the statuses mean: mismatch, the record is there with different values; missing, the tool"
+    " said it worked and no record was found; failed, the tool raised an error; ambiguous, the record"
+    " checked out and was then changed or deleted; expired, the check itself kept failing, so nobody"
+    " knows; check_error, the worker is set up wrong; pending, not found yet."
+    " duplicates: how many final actions repeated an earlier one (the same compared values soon after)."
+    " Each is a failure for trust, even a verified one, which is also counted under verified."
     " agent: one line for the whole agent."
     " trust: whether the tool can be relied on, the same answer verilays.trusted() gives, under the rule saved with the tool's newest action. state is"
     " trusted, not_trusted or new (nothing failed, but fewer than needs actions counted: not trusted yet)."
@@ -77,16 +83,17 @@ SUMMARY_DESCRIPTION = (
     " systems: where the tool's actions were checked (postgres, google_calendar, or a custom check's"
     " system name)."
     " When you report to the user: give the agent line, then lead with the tools that aren't trusted"
-    " (not_trusted first, with trust.reason, then new). For each, give needs_attention and compare it with"
+    " (not_trusted first, with trust.reason, then new). Before saying why a tool isn't trusted, call"
+    " list_actions with only tool set, and take each failure and its cause from those actions, duplicates"
+    " included: don't infer them from the counts. For each tool, give needs_attention and compare it with"
     " previous_window (5 mismatches against 0 before means something just broke, 5 against 5 is how it"
     " usually is, problems only in previous_window mean the tool recovered); name the by_field field as"
-    " the likely cause, new breaks (recent failing_since) before old ones; say when oldest is old; when several tools on the same system fail the same way,"
+    " the likely cause of the failures it counts and of no others, new breaks (recent failing_since) before old ones; say when oldest is old; when several tools on the same system fail the same way,"
     " say the check on that system is the likely cause; and mention still_checking so an empty"
     " needs_attention isn't read as all clear."
     " since keeps only newer actions: a duration like \"10m\" or \"1h\", or an ISO timestamp such as"
     " \"2026-12-01T09:00:00Z\". An action older than since (and its window before) isn't counted at all,"
-    " so to see how long something has been stuck, call without since. A duplicate that was verified is"
-    " counted under verified; list_actions with no filters shows duplicates."
+    " so to see how long something has been stuck, call without since."
 )
 
 
@@ -146,9 +153,10 @@ def list_actions(dsn, status=None, tool=None, run_id=None, since=None, include_p
 
 def summary(dsn, since=None):
     """{"agent": line, "tools": {tool: {"trust": {...}, "needs_attention": {status: {"count", "oldest",
-    "by_field"?}}, "verified": n, "verified_late": n, "still_checking": {status: n}, "systems": [...],
-    "previous_window"?: {status: n}}}}, each action counted once. by_field is there only for
-    diffs; previous_window only with since. trust is the tool's record, whatever since is."""
+    "by_field"?}}, "verified": n, "verified_late": n, "duplicates": n, "still_checking": {status: n},
+    "systems": [...], "previous_window"?: {status: n}}}}, each action counted once; duplicates counts
+    again the final ones that repeat an earlier action. by_field is there only for diffs;
+    previous_window only with since. trust is the tool's record, whatever since is."""
     if since is None:
         where, current, values = "TRUE", "TRUE", {}
     else:
@@ -163,7 +171,8 @@ def summary(dsn, since=None):
         records = trust.read_all(conn)
         rows = conn.execute(
             f"SELECT a.action_type AS tool, a.status, {FINAL} AS final, {current} AS current, count(*) AS n,"
-            " now() - min(a.created_at) AS age, array_agg(DISTINCT a.system) AS systems"
+            " now() - min(a.created_at) AS age, array_agg(DISTINCT a.system) AS systems,"
+            " count(a.duplicate_of) AS duplicates"
             " FROM verilays_actions a"
             f" WHERE {where}"
             " GROUP BY a.action_type, a.status, final, current"
@@ -213,11 +222,13 @@ def summary(dsn, since=None):
     # Every tool is listed, so one that isn't trusted can't drop out of a short since.
     tools = {name: {"trust": dataclasses.asdict(record), "needs_attention": {},
                     **({"previous_window": {}} if since else {}),
-                    "verified": 0, "verified_late": 0, "still_checking": {}, "systems": []}
+                    "verified": 0, "verified_late": 0, "duplicates": 0, "still_checking": {}, "systems": []}
              for name, record in records.items()}
     for row in rows:
         tool = tools[row["tool"]]
         tool["systems"] = sorted(set(tool["systems"]) | set(row["systems"]))
+        if row["current"] and row["final"]:
+            tool["duplicates"] += row["duplicates"]
         if not row["current"]:
             if row["final"] and row["status"] not in ("verified", "verified_late"):
                 tool["previous_window"][row["status"]] = row["n"]
