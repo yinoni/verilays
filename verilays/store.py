@@ -4,6 +4,7 @@ from functools import partial
 import logging
 
 import psycopg
+from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 
 log = logging.getLogger(__name__)
@@ -74,21 +75,31 @@ SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
 
 
 def create_table(dsn):
-    """Create the action table, or add what an older one lacks. A store that is up to date takes no lock,
-    so the app's start never waits behind a query or a worker that is using the table.
-    """
+    """Create the action table, or add what an older one lacks. Never raises."""
     try:
         with psycopg.connect(dsn, connect_timeout=5) as conn:
-            # An upgrade needs the table to itself for a moment. Give up rather than hold up the app, and
-            # every write queued behind this request; the next start tries again.
-            conn.execute("SET LOCAL lock_timeout = '2s'")
-            conn.execute(CREATE_TABLE)
-            present = {name for (name,) in conn.execute(PRESENT)}
-            for name, statement in UPGRADES.items():
-                if name not in present:
-                    conn.execute(statement)
+            upgrade(conn)
     except Exception as e:
         log.warning("failed to create verilays tables: %s", e)
+
+
+def upgrade(conn):
+    """create_table on a connection the caller has open, in a transaction of its own.
+
+    A store that is up to date is only read, so an app's start never waits behind a query or a worker
+    that is using the table, and needs no right to change it.
+    """
+    with conn.transaction(), conn.cursor(row_factory=tuple_row) as cursor:
+        # An upgrade needs the table to itself for a moment. Give up rather than hold up the caller, and
+        # every write queued behind this request; the next start or worker pass tries again.
+        cursor.execute("SET LOCAL lock_timeout = '2s'")
+        if cursor.execute("SELECT to_regclass('verilays_actions')").fetchone()[0] is None:
+            cursor.execute(CREATE_TABLE)
+        present = {name for (name,) in cursor.execute(PRESENT)}
+        for name, statement in UPGRADES.items():
+            if name not in present:
+                cursor.execute(statement)
+
 
 def insert_action(dsn, action_type, system, params, result, deadline=datetime.timedelta(minutes=1),
                   status="pending", error=None, check=None, run_id=None, span_id=None, trust=None):

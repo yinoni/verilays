@@ -9,6 +9,7 @@ import verilays
 from tests.conftest import DSN
 from tests.test_report import report, seed
 from tests.test_trust import HOUR, history
+from verilays.worker import run_once
 
 NOW = datetime.datetime.now(datetime.timezone.utc)
 
@@ -255,6 +256,16 @@ def test_a_store_from_before_the_trust_column(db, monkeypatch):
     assert verilays.trusted("book").needs == 50
 
     verilays.init(DSN)
+    declare(needs=1)()
+
+    assert saved_rule(db)["needs"] == 1
+
+
+def test_the_worker_adds_the_column_an_app_start_could_not(db):
+    """An app that starts while a worker pass holds the table gives up on the upgrade after 2 seconds."""
+    db.execute("ALTER TABLE verilays_actions DROP COLUMN trust")
+
+    run_once()
     declare(needs=1)()
 
     assert saved_rule(db)["needs"] == 1
