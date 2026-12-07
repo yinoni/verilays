@@ -59,6 +59,15 @@ ADD_TRUST = """
 ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS trust jsonb
 """
 
+# Each tool's trust as the webhook was last told, so the worker sends a message only when it changes.
+CREATE_TRUST_TABLE = """
+CREATE TABLE IF NOT EXISTS verilays_trust (
+    tool_name text PRIMARY KEY,
+    state text NOT NULL,
+    reason text NOT NULL
+)
+"""
+
 # Non-JSON values (dates, Decimals, ...) are stored as their str().
 _jsonb = partial(Jsonb, dumps=partial(json.dumps, default=str))
 
@@ -99,6 +108,10 @@ def upgrade(conn, lock_timeout="2s"):
         for name, statement in UPGRADES.items():
             if name not in present:
                 cursor.execute(statement)
+    # In a transaction of its own: a role that may not create tables still gets the upgrades above.
+    with conn.transaction(), conn.cursor(row_factory=tuple_row) as cursor:
+        if cursor.execute("SELECT to_regclass('verilays_trust')").fetchone()[0] is None:
+            cursor.execute(CREATE_TRUST_TABLE)
 
 
 def insert_action(dsn, action_type, system, params, result, deadline=datetime.timedelta(minutes=1),
