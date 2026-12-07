@@ -245,7 +245,7 @@ Set a tool's own rule on its decorator, any decorator:
 
 A setting that makes no sense (`needs: "50"`, a misspelled name) logs a warning and the tool is judged by the defaults. It still runs and is still checked.
 
-The rule is saved with each action, so the report and the MCP server read the same one. After you change it, your app uses the new rule at once, and those two catch up with the tool's next action.
+The rule is saved with each action, so the report and the MCP server read the same one. After you change it, your app uses the new rule at once, and those two catch up with the tool's next action. A store from an older version gets the new column from your app or the worker when it starts or between checks; that takes a database user who owns `verilays_actions`, and until then those two judge by the defaults.
 
 What counts:
 

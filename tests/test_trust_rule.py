@@ -2,13 +2,16 @@
 import asyncio
 import datetime
 import logging
+import time
 
+import psycopg
 import pytest
 
 import verilays
 from tests.conftest import DSN
 from tests.test_report import report, seed
 from tests.test_trust import HOUR, history
+from verilays.worker import run_once
 
 NOW = datetime.datetime.now(datetime.timezone.utc)
 
@@ -258,6 +261,28 @@ def test_a_store_from_before_the_trust_column(db, monkeypatch):
     declare(needs=1)()
 
     assert saved_rule(db)["needs"] == 1
+
+
+def test_the_worker_adds_the_column_an_app_start_could_not(db):
+    """An app that starts while a worker pass holds the table gives up on the upgrade after 2 seconds."""
+    db.execute("ALTER TABLE verilays_actions DROP COLUMN trust")
+
+    run_once()
+    declare(needs=1)()
+
+    assert saved_rule(db)["needs"] == 1
+
+
+def test_a_worker_that_cannot_upgrade_yet_barely_holds_up_the_apps_writes(db):
+    """While the upgrade waits for the table, every action the app records waits behind it."""
+    db.execute("ALTER TABLE verilays_actions DROP COLUMN trust")
+    with psycopg.connect(DSN) as other_worker:
+        other_worker.execute("LOCK TABLE verilays_actions IN ROW SHARE MODE")  # mid-batch
+        started = time.monotonic()
+
+        run_once()
+
+        assert time.monotonic() - started < 1
 
 
 def test_a_tool_without_a_rule_is_still_recorded_when_the_column_cannot_be_added(db):

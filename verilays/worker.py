@@ -7,7 +7,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 import verilays
-from verilays import webhook
+from verilays import store, webhook
 from verilays.checks import CHECKER_VERSION, CheckResult, ConfigError, DatabaseDown
 from verilays.platforms import PLATFORMS
 from verilays.systems import SYSTEMS
@@ -92,6 +92,13 @@ def run_once(now=None):
     platforms = _open_platforms()
     try:
         with psycopg.connect(verilays._dsn, row_factory=dict_row) as conn:
+            # An upgrade needs the table to itself, which an app starting during a pass doesn't get. Nothing
+            # is held here yet, so add what is missing now. An up to date store is only read. A short wait:
+            # the app's writes queue behind it, and the next pass tries again.
+            try:
+                store.upgrade(conn, lock_timeout="100ms")
+            except psycopg.Error as e:
+                log.warning("failed to create verilays tables: %s", e)
             if now is None:
                 # deadline_at was set by the database's clock, so compare with that clock too:
                 # a worker whose clock runs ahead would otherwise mark rows missing too early.
