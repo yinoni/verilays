@@ -4,6 +4,7 @@ The call in code, the report, the MCP server and the worker all read it from her
 """
 import dataclasses
 import datetime
+import math
 
 import psycopg
 from psycopg.rows import dict_row
@@ -71,9 +72,12 @@ def read(conn, tool, needs=NEEDS, allowed_failures=ALLOWED_FAILURES):
 
 
 def read_with_timeout(dsn, tool, seconds):
-    """The record over a read-only connection that gives up on a slow query."""
-    options = f"-c default_transaction_read_only=on -c statement_timeout={max(int(seconds * 1000), 1)}"
-    with psycopg.connect(dsn, row_factory=dict_row, options=options) as conn:
+    """The record over a read-only connection that gives up on a store that is slow or silent."""
+    # Set on the connection, not passed as options=, which would replace the DSN's own (a search_path, say).
+    # connect_timeout ends an abandoned attempt instead of leaving it for psycopg's 130 seconds.
+    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=max(2, math.ceil(seconds))) as conn:
+        conn.read_only = True
+        conn.execute(f"SET LOCAL statement_timeout = {max(int(seconds * 1000), 1)}")
         return read(conn, tool)
 
 

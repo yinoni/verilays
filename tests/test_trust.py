@@ -1,11 +1,15 @@
+import socket
+import threading
 import time
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 import verilays
 from tests.conftest import DSN
 from tests.test_report import report, seed
+from verilays import store
 
 HOUR = 3600  # older than seed()'s one minute deadline, so every verdict is final
 
@@ -142,6 +146,42 @@ def test_a_store_slower_than_the_timeout_answers_not_trusted_in_time(db):
     assert record.reason == "not trusted: couldn't read the history"
 
 
+@pytest.mark.parametrize("timeout", ["99999999999999h", "3000000h", "600h"])
+def test_a_huge_timeout_neither_raises_nor_hides_a_healthy_store(db, timeout):
+    record = verilays.trusted("book", timeout=timeout)
+
+    assert record.state in ("new", "not_trusted")
+    assert record.state == "new" or "timeout must look like" in record.reason
+
+
+def test_a_store_that_never_answers_leaves_no_thread_behind(monkeypatch):
+    with socket.socket() as silent:  # accepts the connection, then says nothing
+        silent.bind(("127.0.0.1", 0))
+        silent.listen()
+        monkeypatch.setattr(verilays, "_dsn", f"postgresql://u:p@127.0.0.1:{silent.getsockname()[1]}/db")
+        before = set(threading.enumerate())
+
+        verilays.trusted("book", timeout="1s")
+
+        for reader in set(threading.enumerate()) - before:
+            reader.join(5)
+        assert set(threading.enumerate()) <= before
+
+
+def test_options_in_the_dsn_are_kept(db, monkeypatch):
+    db.execute("DROP SCHEMA IF EXISTS trust_app CASCADE")
+    db.execute("CREATE SCHEMA trust_app")
+    dsn = make_conninfo(DSN, options="-c search_path=trust_app")
+    monkeypatch.setattr(verilays, "_dsn", None)
+    verilays.init(dsn)
+    store.insert_action(dsn, "book", "postgres", {}, None, status="failed")
+
+    record = verilays.trusted("book")
+
+    db.execute("DROP SCHEMA trust_app CASCADE")
+    assert record.failures == 1
+
+
 def test_the_report_opens_with_the_same_record_per_tool(db, monkeypatch):
     history(db, "book", ["verified"] * 50)
     history(db, "refund", ["mismatch"])
@@ -150,9 +190,8 @@ def test_the_report_opens_with_the_same_record_per_tool(db, monkeypatch):
     output = report(monkeypatch)
     lines = output.splitlines()
 
-    assert lines[:2] == ["Trust", "51 of 52 clean across 3 tools: 1 trusted, 1 not trusted, 1 new"]
-    assert lines[2].split() == ["book", "trusted", "50/50", "50", "of", "the", "last", "50", "clean"]
-    assert lines[3].startswith("cancel") and "1/1, 1 unknown" in lines[3]
-    assert lines[3].endswith("checked 1 time, needs 50")
-    assert verilays.trusted("refund").reason in lines[4]
-    assert output.index("Trust") < output.index("Needs attention")
+    assert lines[0] == "51 of 52 clean across 3 tools: 1 trusted, 1 not trusted, 1 new"
+    assert lines[1].split() == ["book", "trusted", "50/50", "50", "of", "the", "last", "50", "clean"]
+    assert lines[2].startswith("cancel") and "1/1, 1 unknown" in lines[2]
+    assert lines[2].endswith("checked 1 time, needs 50")
+    assert verilays.trusted("refund").reason in lines[3]

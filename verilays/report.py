@@ -48,7 +48,7 @@ def _trust_section(records):
     tool_width = max(len(tool) for tool in records)
     score_width = max(len(score) for score in scores.values())
 
-    lines = ["Trust", trust.summary_line(records.values())]
+    lines = [trust.summary_line(records.values())]
     for tool, record in records.items():
         label = trust.LABELS[record.state]
         reason = record.reason.removeprefix(f"{label}: ")  # the state is already said

@@ -213,7 +213,6 @@ The server runs on your machine over stdio, with no port, and opens the action s
 `verilays report` opens with each tool's trust: can you rely on it, judged by its own recent verdicts.
 
 ```
-Trust
 51 of 52 clean across 3 tools: 1 trusted, 1 not trusted, 1 new
 book_appointment  trusted      50/50           50 of the last 50 clean
 cancel_booking    new          1/1, 1 unknown  checked 1 time, needs 50

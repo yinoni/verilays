@@ -40,11 +40,11 @@ def init(dsn: str) -> None:
 def trusted(tool_name: str, *, timeout: str = "1s") -> trust.TrustRecord:
     """Can this tool be relied on right now? True when trusted, and .reason says why.
 
-    It never raises. A history that can't be read within timeout answers not trusted.
+    It never raises. A history that can't be read within timeout (at most 1h) answers not trusted.
     """
     try:
-        seconds = parse_duration(timeout).total_seconds()
-    except ValueError:
+        seconds = min(parse_duration(timeout).total_seconds(), 3600)
+    except (ValueError, OverflowError):
         return trust.unreadable(f"timeout must look like '1s' or '5s', got {timeout!r}")
     dsn = _dsn
     if dsn is None:
@@ -59,9 +59,12 @@ def trusted(tool_name: str, *, timeout: str = "1s") -> trust.TrustRecord:
             log.warning("couldn't read the history of %s: %s", tool_name, e)
 
     # In a thread, so the wait is bounded even while connecting: libpq won't go below 2 seconds there.
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-    reader.join(seconds)
+    try:
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(seconds)
+    except Exception as e:  # e.g. no thread left to start
+        log.warning("couldn't read the history of %s: %s", tool_name, e)
     return answer[0] if answer else trust.unreadable("couldn't read the history")
 
 
