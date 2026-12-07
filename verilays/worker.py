@@ -93,9 +93,10 @@ def run_once(now=None):
     try:
         with psycopg.connect(verilays._dsn, row_factory=dict_row) as conn:
             # An upgrade needs the table to itself, which an app starting during a pass doesn't get. Nothing
-            # is held here yet, so add what is missing now. An up to date store is only read.
+            # is held here yet, so add what is missing now. An up to date store is only read. A short wait:
+            # the app's writes queue behind it, and the next pass tries again.
             try:
-                store.upgrade(conn)
+                store.upgrade(conn, lock_timeout="100ms")
             except psycopg.Error as e:
                 log.warning("failed to create verilays tables: %s", e)
             if now is None:

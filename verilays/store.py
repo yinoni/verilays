@@ -83,7 +83,7 @@ def create_table(dsn):
         log.warning("failed to create verilays tables: %s", e)
 
 
-def upgrade(conn):
+def upgrade(conn, lock_timeout="2s"):
     """create_table on a connection the caller has open, in a transaction of its own.
 
     A store that is up to date is only read, so an app's start never waits behind a query or a worker
@@ -92,7 +92,7 @@ def upgrade(conn):
     with conn.transaction(), conn.cursor(row_factory=tuple_row) as cursor:
         # An upgrade needs the table to itself for a moment. Give up rather than hold up the caller, and
         # every write queued behind this request; the next start or worker pass tries again.
-        cursor.execute("SET LOCAL lock_timeout = '2s'")
+        cursor.execute("SELECT set_config('lock_timeout', %s, true)", [lock_timeout])
         if cursor.execute("SELECT to_regclass('verilays_actions')").fetchone()[0] is None:
             cursor.execute(CREATE_TABLE)
         present = {name for (name,) in cursor.execute(PRESENT)}
