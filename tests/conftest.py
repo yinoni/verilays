@@ -15,6 +15,7 @@ def db():
     """A fresh Verilays store; yields a connection for reading the action table."""
     with psycopg.connect(DSN, autocommit=True, row_factory=dict_row) as conn:
         conn.execute("DROP TABLE IF EXISTS verilays_actions")
+        conn.execute("DROP TABLE IF EXISTS verilays_trust")
         verilays.registry.clear()
         verilays.rules.clear()
         verilays.init(DSN)

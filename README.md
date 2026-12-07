@@ -156,7 +156,7 @@ On a `mismatch`, that line includes the real values from your database (`start_t
 
 ### Alerts to a webhook
 
-Give the worker a URL in `.env`, and it POSTs each failure there as JSON:
+Give the worker a URL in `.env`, and it POSTs each failure there as JSON, and each change in a tool's [trust](#trust-per-tool):
 
 ```
 VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
@@ -165,6 +165,25 @@ VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
 It sends `missing`, `mismatch`, `ambiguous` and `expired`, once each, only when the status is final. A `missing` or `mismatch` is sent when its late window ends (twice the deadline), since a later check could still find the write and make it `verified_late`. So with a 1 hour deadline, a mismatch alert arrives up to 2 hours after the tool ran.
 
 The body's `text` explains what happened in plain sentences, so a Slack incoming webhook shows it as the message. The other fields are for code: `action_id`, `tool_name`, `status`, `checker_version`, `evidence`, `error`, the saved `params` and `result`, and `run_id` and `span_id` (`null` when the tool ran outside a trace). If the webhook is down, the worker logs a warning and tries again on its next pass. An alert can arrive twice, so use `action_id` to skip one you've already seen.
+
+**When a tool's trust changes**, the worker sends a second kind of message, the one with an `event` field:
+
+```json
+{
+  "event": "trust_changed",
+  "text": "issue_refund lost trust: mismatch on 3 Dec, action 6b909e47: 1 failure in the last 50, allows 0. It was trusted, 50 of the last 50 clean.",
+  "tool_name": "issue_refund",
+  "previous_state": "trusted",
+  "state": "not_trusted",
+  "reason": "mismatch on 3 Dec, action 6b909e47: 1 failure in the last 50, allows 0"
+}
+```
+
+It also carries the counts (`clean`, `failures`, `unknown`), the rule (`needs`, `allowed_failures`, `since`), `last_failure` and `clean_since`. It has no `action_id` or `status`, so if your code reads those, check for `event` first: a message your endpoint rejects is sent again on every pass.
+
+You get one message each time a tool loses trust, earns it, or goes from new to not trusted. The first time the worker watches your store it only notes where each tool stands, so upgrading is quiet. A tool you add later starts as new, so you hear about it if it fails or earns trust. If the webhook is down while a tool changes and changes back, there's nothing left to say and no trust message is sent; the failure message still is.
+
+To see it by hand, run `uv run python tests/webhook_receiver.py`, set `VERILAYS_WEBHOOK_URL=http://127.0.0.1:8765/` for the worker, and give one tool `trust={"needs": 1}`. Call it once with a write that works: after its deadline the message says it's trusted. Call it again so the write doesn't happen: after twice the deadline it says the tool lost trust.
 
 ### Ask from an agent (MCP)
 

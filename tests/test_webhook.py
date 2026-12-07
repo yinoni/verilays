@@ -3,11 +3,15 @@ import http.server
 import json
 import threading
 
+import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 import verilays
+from tests.conftest import DSN
 from verilays.checks import CheckResult
 from verilays.worker import run_once
+from tests.test_report import seed
 from tests.test_worker import SECOND, book_tool, in_trace, late_deadline, only_row
 
 
@@ -212,3 +216,131 @@ def test_every_failure_status_is_sent(bookings, webhook):
     run_once(now=datetime.datetime.now(datetime.timezone.utc) + SECOND)
 
     assert sorted(webhook.statuses()) == ["ambiguous", "expired", "mismatch", "missing"]
+
+
+def settled(db, tool, status, seconds_ago, **rule):
+    """A final verdict under a rule of two actions, its failure message already sent."""
+    action_id = seed(db, tool, status, seconds_ago=seconds_ago)
+    db.execute("UPDATE verilays_actions SET notified = true, trust = %s WHERE action_id = %s",
+               (Jsonb({"needs": 2, **rule}), action_id))
+    return action_id
+
+
+def test_the_first_pass_saves_each_tools_state_without_a_message(db, webhook):
+    settled(db, "issue_refund", "mismatch", seconds_ago=3600)
+
+    run_once()
+    run_once()
+
+    assert webhook.received == []
+
+
+def test_a_tool_that_appears_later_and_already_failed_is_announced(db, webhook):
+    run_once()  # the worker is watching before the tool exists
+    settled(db, "issue_refund", "failed", seconds_ago=3600)
+
+    run_once()
+    run_once()
+
+    assert [(b["previous_state"], b["state"]) for b in webhook.received] == [("new", "not_trusted")]
+
+
+def test_losing_trust_is_sent_once_and_says_why_and_what_it_was(db, webhook):
+    settled(db, "issue_refund", "verified", seconds_ago=3602)
+    settled(db, "issue_refund", "verified", seconds_ago=3601)
+    run_once()
+    failure = settled(db, "issue_refund", "mismatch", seconds_ago=3600)
+
+    run_once()
+    run_once()
+
+    [body] = webhook.received
+    assert (body["event"], body["tool_name"]) == ("trust_changed", "issue_refund")
+    assert (body["previous_state"], body["state"]) == ("trusted", "not_trusted")
+    assert (body["clean"], body["failures"], body["needs"]) == (1, 1, 2)
+    assert body["last_failure"]["action_id"] == str(failure)
+    assert body["text"].startswith("issue_refund lost trust: mismatch on ")
+    assert body["text"].endswith(f"action {str(failure)[:8]}: 1 failure in the last 2, allows 0."
+                                 " It was trusted, 2 of the last 2 clean.")
+
+
+@pytest.mark.parametrize("status, state, text", [
+    ("verified", "trusted", "book is trusted: 2 of the last 2 clean. It was new."),
+    ("failed", "not_trusted", "book is not trusted: failed on "),
+])
+def test_a_new_tool_is_announced_when_it_earns_trust_or_fails(db, webhook, status, state, text):
+    settled(db, "book", "verified", seconds_ago=3601)
+    run_once()
+    settled(db, "book", status, seconds_ago=3600)
+
+    run_once()
+
+    [body] = webhook.received
+    assert (body["previous_state"], body["state"]) == ("new", state)
+    assert body["text"].startswith(text)
+
+
+def test_a_trusted_tool_whose_count_restarts_is_announced_as_losing_trust(db, webhook):
+    settled(db, "book", "verified", seconds_ago=3602)
+    settled(db, "book", "verified", seconds_ago=3601)
+    run_once()
+    today = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    settled(db, "book", "verified", seconds_ago=0, since=today)  # not final yet, but its rule applies
+
+    run_once()
+
+    [body] = webhook.received
+    assert (body["previous_state"], body["state"]) == ("trusted", "new")
+    assert body["text"].startswith("book lost trust: checked 0 times since ")
+
+
+def test_a_change_the_webhook_refused_is_sent_on_the_next_pass(db, webhook):
+    settled(db, "book", "verified", seconds_ago=3601)
+    run_once()
+    settled(db, "book", "mismatch", seconds_ago=3600)
+    webhook.answer = 500
+    run_once()
+    webhook.answer = 200
+    webhook.received.clear()
+
+    run_once()
+    run_once()
+
+    assert [(b["previous_state"], b["state"]) for b in webhook.received] == [("new", "not_trusted")]
+
+
+def test_a_down_webhook_costs_one_try_per_pass_for_failures_and_trust_together(db, webhook):
+    for tool in ("book", "cancel"):
+        settled(db, tool, "verified", seconds_ago=3601)
+    run_once()
+    for tool in ("book", "cancel"):
+        settled(db, tool, "mismatch", seconds_ago=3600)
+    db.execute("UPDATE verilays_actions SET notified = false WHERE status = 'mismatch'")
+    webhook.answer = 500
+
+    run_once()
+
+    assert len(webhook.received) == 1
+
+
+def test_a_change_another_worker_is_sending_is_left_to_it(db, webhook):
+    settled(db, "book", "verified", seconds_ago=3601)
+    run_once()
+    settled(db, "book", "mismatch", seconds_ago=3600)
+
+    with psycopg.connect(DSN) as other:
+        other.execute("SELECT * FROM verilays_trust FOR UPDATE")
+        run_once()
+
+    assert webhook.received == []
+
+
+def test_a_broken_trust_table_still_lets_failure_messages_through(db, webhook, caplog):
+    db.execute("DROP TABLE verilays_trust")
+    db.execute("CREATE TABLE verilays_trust (something_else int)")
+    seed(db, "book", "ambiguous", seconds_ago=3600, evidence={"key": {"id": 1}})
+
+    run_once()
+
+    assert webhook.statuses() == ["ambiguous"]
+    assert "trust changes not checked this pass" in caplog.text

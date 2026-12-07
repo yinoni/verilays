@@ -1,8 +1,9 @@
-"""Sends each final failure to the URL in VERILAYS_WEBHOOK_URL, as a JSON POST."""
+"""JSON POSTs to the URL in VERILAYS_WEBHOOK_URL: each final failure, and each change in a tool's trust."""
+import dataclasses
 import json
 import urllib.request
-from dataclasses import dataclass
 
+from verilays import trust
 from verilays.platforms import describe
 
 ENV = "VERILAYS_WEBHOOK_URL"
@@ -75,10 +76,39 @@ def payload(row):
     }
 
 
+def explain_trust(tool_name, previous, record):
+    """The change as a sentence or two, e.g. "issue_refund lost trust: mismatch on 3 Dec, ... It was trusted, ..."."""
+    why = record.reason.removeprefix("new: ")
+    if previous["state"] == trust.TRUSTED:
+        return f"{tool_name} lost trust: {why}. It was trusted, {previous['reason']}."
+    now = f"new: {why}" if record.state == trust.NEW else f"{trust.LABELS[record.state]}: {why}"
+    return f"{tool_name} is {now}. It was {trust.LABELS[previous['state']]}."
+
+
+def trust_payload(tool_name, previous, record):
+    """previous: the saved {"state", "reason"}. record: the tool's trust.TrustRecord now."""
+    return {
+        "event": "trust_changed",  # failure messages have no event field
+        "text": explain_trust(tool_name, previous, record),
+        "tool_name": tool_name,
+        "previous_state": previous["state"],
+        **dataclasses.asdict(record),
+    }
+
+
 def send(url, row):
-    """POST the row's payload to url. Raises if the webhook doesn't answer with a 2xx in time."""
+    """POST the row's failure to url. Raises if the webhook doesn't answer with a 2xx in time."""
+    _post(url, payload(row))
+
+
+def send_trust(url, tool_name, previous, record):
+    """POST the tool's change of trust to url. Raises like send."""
+    _post(url, trust_payload(tool_name, previous, record))
+
+
+def _post(url, message):
     # uuids and timestamps are sent as their str().
-    body = json.dumps(payload(row), default=str).encode()
+    body = json.dumps(message, default=str).encode()
     request = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
     # urlopen raises HTTPError on a non-2xx answer.

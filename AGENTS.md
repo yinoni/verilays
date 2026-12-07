@@ -23,7 +23,7 @@ Put the Verilays decorator directly on the function, under any framework decorat
 
 What each status means: see "Statuses" in the README.
 
-`verilays report` and the MCP server's `summary` also say whether each tool can be relied on. Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet. A question to try over MCP: "Ask Verilays which of my agent's tools I can rely on, and why not the others." The rule and its settings are in the README, under "Trust per tool".
+`verilays report` and the MCP server's `summary` also say whether each tool can be relied on. Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet. A question to try over MCP: "Ask Verilays which of my agent's tools I can rely on, and why not the others." The rule and its settings are in the README, under "Trust per tool". With `VERILAYS_WEBHOOK_URL` set, the worker also sends a `trust_changed` message when a tool's state changes.
 
 ## Working on Verilays itself
 

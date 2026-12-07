@@ -7,7 +7,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 import verilays
-from verilays import store, webhook
+from verilays import store, trust, webhook
 from verilays.checks import CHECKER_VERSION, CheckResult, ConfigError, DatabaseDown
 from verilays.platforms import PLATFORMS
 from verilays.systems import SYSTEMS
@@ -84,7 +84,8 @@ def run_once(now=None):
     A verified before deadline_at is checked again; if it no longer checks out, someone else
     changed it after the agent's write, so it becomes ambiguous (final), never a failure.
     A check that raises keeps the row's status until its late deadline, then expired.
-    With VERILAYS_WEBHOOK_URL set, every final failure is then sent there once (see _notify).
+    With VERILAYS_WEBHOOK_URL set, every final failure is then sent there once (see _notify),
+    and so is every change in a tool's trust (see _notify_trust).
     """
     # A row that stays pending must not come back in this pass, so each batch starts after the last one.
     after = (datetime.datetime.min.replace(tzinfo=datetime.timezone.utc), uuid.UUID(int=0))
@@ -128,7 +129,11 @@ def run_once(now=None):
                 after = (last["created_at"], last["action_id"])
             webhook_url = os.environ.get(webhook.ENV)
             if webhook_url:
-                _notify(conn, now, webhook_url)
+                answered = _notify(conn, now, webhook_url)
+                try:
+                    _notify_trust(conn, webhook_url, sending=answered)
+                except Exception as e:
+                    log.warning("trust changes not checked this pass: %r", e)
     finally:
         for checked_db in connections.values():
             if checked_db is not None:
@@ -230,6 +235,7 @@ def _notify(conn, now, url):
     deadline passes, because before that a later check can still make them verified_late.
     Stops at the first failed send: the rest stay unnotified and are tried next pass,
     so a down webhook costs one timeout per pass, not one per failure.
+    Returns False when it stopped that way.
     """
     while True:
         with conn.transaction():
@@ -244,11 +250,64 @@ def _notify(conn, now, url):
             ).fetchall()
             for row in rows:
                 if not _send_to_webhook(url, row):
-                    return
+                    return False
                 conn.execute("UPDATE verilays_actions SET notified = true WHERE action_id = %s",
                              (row["action_id"],))
         if len(rows) < BATCH_SIZE:
+            return True
+
+
+def _notify_trust(conn, url, sending):
+    """Send a message for each tool whose trust state is not the saved one, then save it.
+
+    The first pass that ever does this only saves where each tool stands, so upgrading is quiet. A tool
+    that appears later was new until then, so it is announced if it is already past that. A change that
+    can't be sent stays unsaved and is tried next pass. After one failed send (sending=False) no more
+    are tried, so a down webhook costs one timeout per pass.
+    """
+    save = "INSERT INTO verilays_trust (tool_name, state, reason) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING"
+    # shortcut: every tool is judged again each pass, reading up to its `needs` rows; judge only those with
+    # new verdicts if that gets slow (a large `needs` over a large store).
+    # One transaction, so a second worker waits here until the first notes are all saved.
+    with conn.transaction():
+        # A row no tool can have (its name is empty) says that watching has begun.
+        first_time = conn.execute(save, ("", "", "")).rowcount == 1
+        tools = [row["action_type"] for row in
+                 conn.execute("SELECT DISTINCT action_type FROM verilays_actions ORDER BY action_type")]
+        if first_time:
+            for tool in tools:
+                record = trust.read(conn, tool)
+                conn.execute(save, (tool, record.state, record.reason))
             return
+    for tool in tools:
+        with conn.transaction():
+            conn.execute(save, (tool, trust.NEW, ""))
+            # Locked until the message is sent, so a second worker doesn't send it too.
+            saved = conn.execute("SELECT state, reason FROM verilays_trust WHERE tool_name = %s"
+                                 " FOR UPDATE SKIP LOCKED", (tool,)).fetchone()
+            if saved is None:  # the other worker has it
+                continue
+            record = trust.read(conn, tool)
+            if record.state != saved["state"]:
+                if not sending:
+                    continue
+                sending = _send_trust_to_webhook(url, tool, saved, record)
+                if not sending:
+                    continue
+            # The reason is kept fresh too: it is what the next message says the tool was.
+            if (record.state, record.reason) != (saved["state"], saved["reason"]):
+                conn.execute("UPDATE verilays_trust SET state = %s, reason = %s WHERE tool_name = %s",
+                             (record.state, record.reason, tool))
+
+
+def _send_trust_to_webhook(url, tool, saved, record):
+    try:
+        webhook.send_trust(url, tool, saved, record)
+    except Exception as e:
+        log.warning("%s → %s not sent to the webhook, retrying next pass: %r", tool, record.state, e)
+        return False
+    log.info("%s → %s sent to the webhook", tool, record.state)
+    return True
 
 
 def _send_to_webhook(url, row):
