@@ -287,8 +287,21 @@ def _shape(row):
 
 def serve(dsn):
     """Run the MCP server on stdio until the client closes it."""
+    build_server(dsn).run()
+
+
+def build_server(dsn):
     from mcp.server.mcpserver import MCPServer  # optional: pip install verilays[mcp]
+    from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import ToolAnnotations
+
+    def answer(function, **arguments):
+        # The server keeps a crash's text to itself. A bad argument is not one: say what was wrong,
+        # so the agent can ask again.
+        try:
+            return function(dsn, **arguments)
+        except ValueError as e:
+            raise ToolError(str(e)) from None
 
     server = MCPServer("verilays")
 
@@ -296,12 +309,12 @@ def serve(dsn):
                  annotations=ToolAnnotations(read_only_hint=True))
     def list_actions_tool(status: list[str] | None = None, tool: str | None = None, run_id: str | None = None,
                           since: str | None = None, include_pending: bool = False, limit: int = LIMIT) -> dict:
-        return list_actions(dsn, status=status, tool=tool, run_id=run_id, since=since,
-                            include_pending=include_pending, limit=limit)
+        return answer(list_actions, status=status, tool=tool, run_id=run_id, since=since,
+                      include_pending=include_pending, limit=limit)
 
     @server.tool(name="summary", description=SUMMARY_DESCRIPTION,
                  annotations=ToolAnnotations(read_only_hint=True))
     def summary_tool(since: str | None = None) -> dict:
-        return summary(dsn, since=since)
+        return answer(summary, since=since)
 
-    server.run()
+    return server

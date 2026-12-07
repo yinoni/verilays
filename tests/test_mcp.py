@@ -1,3 +1,4 @@
+import asyncio
 import dataclasses
 import json
 import sys
@@ -6,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import psycopg
 import pytest
 from click.testing import CliRunner
+from mcp import Client
 from psycopg.conninfo import make_conninfo
 
 import verilays
@@ -15,7 +17,7 @@ from tests.test_trust import HOUR, history
 from verilays import store
 from verilays import trust as trust_records
 from verilays.cli import main
-from verilays.mcp import connect_read_only, list_actions, summary
+from verilays.mcp import build_server, connect_read_only, list_actions, summary
 
 PAST_DEADLINE = 180  # seed's deadline is a minute after the action; its late window ends a minute after that
 
@@ -461,3 +463,31 @@ def test_mcp_without_the_extra_says_to_install_it(monkeypatch):
 
     assert result.exit_code != 0
     assert "verilays[mcp]" in result.output
+
+
+def over_mcp(tool, arguments):
+    """Call a tool through the server, as an agent's client does."""
+    async def call():
+        async with Client(build_server(DSN)) as client:
+            return await client.call_tool(tool, arguments)
+
+    return asyncio.run(call())
+
+
+@pytest.mark.parametrize("tool,arguments,reason", [
+    ("summary", {"since": "yesterday"}, "since must be a duration like '1h' or an ISO timestamp, got 'yesterday'"),
+    ("list_actions", {"limit": 0}, "limit must be a whole number of at least 1, got 0"),
+])
+def test_a_bad_argument_tells_the_agent_what_was_wrong(db, tool, arguments, reason):
+    result = over_mcp(tool, arguments)
+
+    assert result.is_error
+    assert reason in result.content[0].text
+
+
+def test_the_server_returns_the_summary_with_the_trust(db):
+    history(db, "book", ["mismatch"])
+
+    answer = json.loads(over_mcp("summary", {}).content[0].text)
+
+    assert answer["tools"]["book"]["trust"]["state"] == "not_trusted"
