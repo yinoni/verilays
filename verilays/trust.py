@@ -5,6 +5,7 @@ The call in code, the report, the MCP server and the worker all read it from her
 import dataclasses
 import datetime
 import math
+import socket
 
 import psycopg
 from psycopg.rows import dict_row
@@ -151,11 +152,16 @@ def read_all(conn):
     return {tool: read(conn, tool) for tool in sorted(row["action_type"] for row in rows)}
 
 
-def read_with_timeout(dsn, tool, seconds, rule=None):
-    """The record over a read-only connection that gives up on a store that is slow or silent."""
+def read_with_timeout(dsn, tool, seconds, rule=None, connected=lambda line: None):
+    """The record over a read-only connection that gives up on a store that is slow or silent.
+
+    connected gets a second handle on the connection's socket: a caller that stops waiting shuts it down.
+    """
     # Set on the connection, not passed as options=, which would replace the DSN's own (a search_path, say).
     # connect_timeout ends an abandoned attempt instead of leaving it for psycopg's 130 seconds.
-    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=max(2, math.ceil(seconds))) as conn:
+    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=max(2, math.ceil(seconds))) as conn, \
+            socket.socket(fileno=socket.dup(conn.fileno())) as line:
+        connected(line)
         conn.read_only = True
         conn.execute(f"SET LOCAL statement_timeout = {max(int(seconds * 1000), 1)}")
         return read(conn, tool, rule)

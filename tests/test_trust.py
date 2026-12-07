@@ -1,10 +1,11 @@
+import contextlib
 import socket
 import threading
 import time
 
 import psycopg
 import pytest
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 import verilays
 from tests.conftest import DSN
@@ -166,6 +167,54 @@ def test_a_store_that_never_answers_leaves_no_thread_behind(monkeypatch):
         for reader in set(threading.enumerate()) - before:
             reader.join(5)
         assert set(threading.enumerate()) <= before
+
+
+@contextlib.contextmanager
+def freezing_store():
+    """A way to the test store that lets the connection open, then goes silent at the first query."""
+    server_at = conninfo_to_dict(DSN)
+    sockets = []
+
+    def pipe(source, target, freeze_on_query):
+        with contextlib.suppress(OSError):
+            while data := source.recv(65536):
+                if freeze_on_query and data[:1] in (b"Q", b"P"):
+                    return
+                target.sendall(data)
+
+    def serve(listener):
+        with contextlib.suppress(OSError):
+            while True:
+                client, _ = listener.accept()
+                server = socket.create_connection((server_at["host"], int(server_at["port"])))
+                sockets.extend([client, server])
+                for args in ((client, server, True), (server, client, False)):
+                    threading.Thread(target=pipe, args=args, daemon=True).start()
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        threading.Thread(target=serve, args=(listener,), daemon=True).start()
+        try:
+            yield make_conninfo(DSN, host="127.0.0.1", port=listener.getsockname()[1], sslmode="disable")
+        finally:
+            for open_socket in sockets:
+                open_socket.close()
+
+
+def test_a_store_that_goes_silent_mid_query_leaves_no_read_waiting(db, monkeypatch):
+    """A network that dies after the connection opens would otherwise hold the read until TCP gives up."""
+    with freezing_store() as dsn:
+        monkeypatch.setattr(verilays, "_dsn", dsn)
+        before = set(threading.enumerate())
+
+        record = verilays.trusted("book", timeout="1s")
+
+        readers = [thread for thread in set(threading.enumerate()) - before if thread.name.endswith("(read)")]
+        for reader in readers:
+            reader.join(5)
+        assert record.reason == "not trusted: couldn't read the history"
+        assert not [reader for reader in readers if reader.is_alive()]
 
 
 def test_options_in_the_dsn_are_kept(db, monkeypatch):
