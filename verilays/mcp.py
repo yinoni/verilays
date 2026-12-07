@@ -279,7 +279,7 @@ def _since_time(since):
     """"1h" → an hour ago. An ISO timestamp is taken as is, in UTC when it has no zone."""
     try:
         return datetime.now(timezone.utc) - parse_duration(since)
-    except ValueError:
+    except (ValueError, OverflowError):
         pass
     try:
         moment = datetime.fromisoformat(since)
@@ -329,10 +329,20 @@ def build_server(dsn):
         except psycopg.errors.UndefinedTable:
             raise ToolError("no Verilays actions table in this database: is VERILAYS_DSN the one your app passes"
                             " to verilays.init?") from None
+        except psycopg.errors.InsufficientPrivilege:
+            raise ToolError("the VERILAYS_DSN user may not read verilays_actions: grant it SELECT on that"
+                            " table") from None
+        except psycopg.errors.QueryCanceled:
+            raise ToolError("the action store took too long to answer and the query was cancelled, so nothing"
+                            " is known about any tool right now") from None
         except psycopg.OperationalError as e:
             log.warning("couldn't read the action store: %s", e)
             raise ToolError("couldn't reach the action store: check VERILAYS_DSN and that Postgres is running, so"
                             " nothing is known about any tool right now") from None
+        except psycopg.Error as e:
+            log.warning("couldn't read the action store: %s", e)
+            raise ToolError(f"couldn't read the action store ({type(e).__name__}): check VERILAYS_DSN and this"
+                            " server's log") from None
 
     server = MCPServer("verilays")
 
