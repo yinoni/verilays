@@ -4,9 +4,10 @@ import functools
 import inspect
 import logging
 import re
+import threading
 from collections.abc import Callable
 
-from verilays import store
+from verilays import store, trust
 from verilays.checks import CHECKER_VERSION, by_column, check_with_finder
 from verilays.systems.google_calendar import GoogleCalendarCheck
 from verilays.systems.postgres import PostgresCheck
@@ -35,6 +36,34 @@ def init(dsn: str) -> None:
     global _dsn
     store.create_table(dsn)
     _dsn = dsn
+
+def trusted(tool_name: str, *, timeout: str = "1s") -> trust.TrustRecord:
+    """Can this tool be relied on right now? True when trusted, and .reason says why.
+
+    It never raises. A history that can't be read within timeout answers not trusted.
+    """
+    try:
+        seconds = parse_duration(timeout).total_seconds()
+    except ValueError:
+        return trust.unreadable(f"timeout must look like '1s' or '5s', got {timeout!r}")
+    dsn = _dsn
+    if dsn is None:
+        return trust.unreadable("verilays.init(dsn) was never called")
+
+    answer = []
+
+    def read():
+        try:
+            answer.append(trust.read_with_timeout(dsn, tool_name, seconds))
+        except Exception as e:
+            log.warning("couldn't read the history of %s: %s", tool_name, e)
+
+    # In a thread, so the wait is bounded even while connecting: libpq won't go below 2 seconds there.
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(seconds)
+    return answer[0] if answer else trust.unreadable("couldn't read the history")
+
 
 def _record(type, system, arguments, result, deadline, status="pending", error=None, check=None, run_id=None,
             span_id=None, saved_fields=None):

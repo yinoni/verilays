@@ -208,6 +208,47 @@ Its tool `summary` gives each tool's counts: what needs attention by status, how
 
 The server runs on your machine over stdio, with no port, and opens the action store read-only. A read-only database user is still a good idea.
 
+### Trust per tool
+
+`verilays report` opens with each tool's trust: can you rely on it, judged by its own recent verdicts.
+
+```
+Trust
+51 of 52 clean across 3 tools: 1 trusted, 1 not trusted, 1 new
+book_appointment  trusted      50/50           50 of the last 50 clean
+cancel_booking    new          1/1, 1 unknown  checked 1 time, needs 50
+issue_refund      not trusted  0/1             mismatch on 3 Dec, action 6b909e47: 1 failure in the last 1, allows 0
+```
+
+The rule is **no failures in the last 50 counted actions**:
+
+- **trusted**: it has 50 counted actions, and none failed.
+- **not trusted**: at least one of them failed. Once 50 clean actions have followed, it's trusted again.
+- **new**: nothing failed, but it has fewer than 50.
+
+What counts:
+
+| counts as | actions |
+|---|---|
+| clean | `verified`, `verified_late` |
+| failure | `mismatch`, `missing`, `failed`, and any duplicate, even a verified one |
+| unknown (shown, not counted) | `ambiguous`, `expired`, `check_error` |
+| not counted yet | `pending`, and a verdict that can still change |
+
+So a failure counts when it's final: a `mismatch` or `missing` shows under "Needs attention" right away, and counts against the tool once its late window ends (twice the deadline).
+
+Your app can ask too, for example to send refunds to a person while that tool isn't trusted:
+
+```python
+record = verilays.trusted("issue_refund")  # after verilays.init(dsn)
+if not record:                             # true only when trusted
+    ask_a_person(record.reason)
+```
+
+`record.state` is `"trusted"`, `"not_trusted"` or `"new"`, and the record also has the counts and the last failure. The call never raises. If the history can't be read within a second (`timeout="3s"` changes that), the answer is not trusted. It waits for the database on the calling thread, so in async code run it with `asyncio.to_thread`. Verilays never blocks or approves anything itself.
+
+To see it by hand, run the [demo](#demo): its report opens with the trust of each tool.
+
 ## How it works
 
 1. The decorator runs your tool unchanged, then records the tool name, a deadline and what the worker needs to check: for `action.postgres`, only the lookup field and the compared fields. A custom `verify=` check also saves the tool's arguments and result.

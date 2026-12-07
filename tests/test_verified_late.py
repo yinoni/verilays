@@ -4,7 +4,7 @@ import pytest
 
 import verilays
 from tests.conftest import DSN
-from tests.test_report import report, seed
+from tests.test_report import count_table, report, seed
 from tests.test_worker import SECOND, book_tool, in_trace, late_deadline, only_row
 from verilays import worker
 from verilays.checks import CheckResult
@@ -192,7 +192,7 @@ def test_the_report_counts_verified_late_apart_from_verified_and_failures(db, mo
 
     out = report(monkeypatch)
 
-    assert out.splitlines()[:2] == [
+    assert count_table(out)[:2] == [
         "                verified  verified_late  missing",
         "create_booking         1              1        1",
     ]

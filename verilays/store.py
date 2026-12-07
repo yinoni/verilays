@@ -43,6 +43,16 @@ ADD_CHECKER_VERSION = """
 ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS checker_version text
 """
 
+# A final verdict can't change any more. verified_late, ambiguous, expired and failed are final when set.
+# verified is final once the deadline passes. missing and mismatch are final once the late deadline
+# passes (as long again after the deadline as the action had before it); before that, a later check
+# can still find the write and make it verified_late.
+# Written for the action table aliased as a.
+FINAL = ("(a.status IN ('verified_late', 'ambiguous', 'expired', 'failed')"
+         " OR (a.status = 'verified' AND a.deadline_at <= now())"
+         " OR (a.status IN ('missing', 'mismatch')"
+         "     AND a.deadline_at + (a.deadline_at - a.created_at) <= now()))")
+
 # Non-JSON values (dates, Decimals, ...) are stored as their str().
 _jsonb = partial(Jsonb, dumps=partial(json.dumps, default=str))
 

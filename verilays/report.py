@@ -3,6 +3,8 @@ import datetime
 import psycopg
 from psycopg.rows import dict_row
 
+from verilays import trust
+
 # Column order of the count table; a status not listed here goes at the end.
 # verified_late gets its own column next to verified: the write checked out, just after
 # the deadline, so it is neither a plain verified nor a failure.
@@ -12,13 +14,15 @@ NEEDS_ATTENTION = ["mismatch", "missing", "failed", "expired", "check_error", "a
 
 
 def report(dsn):
-    """A count table per tool and status, then every action that needs attention with a one-line reason."""
+    """Each tool's trust, a count table per tool and status, then every action that needs attention
+    with a one-line reason."""
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         counts = conn.execute(
             "SELECT action_type, status, count(*) AS n FROM verilays_actions GROUP BY 1, 2"
         ).fetchall()
         if not counts:
             return "no actions recorded"
+        records = {tool: trust.read(conn, tool) for tool in sorted({row["action_type"] for row in counts})}
         # seconds_after: how long after the action it duplicates; NULL when it isn't a duplicate.
         attention = conn.execute(
             "SELECT a.*, extract(epoch FROM a.created_at - first.created_at) AS seconds_after"
@@ -29,11 +33,27 @@ def report(dsn):
             (NEEDS_ATTENTION,),
         ).fetchall()
 
-    lines = _count_table(counts)
+    lines = _trust_section(records) + [""] + _count_table(counts)
     if attention:
         lines += ["", "Needs attention"]
         lines += [attention_line(row) for row in attention]
     return "\n".join(lines)
+
+
+def _trust_section(records):
+    """One line for the whole agent, then each tool's state, clean/counted score and reason."""
+    scores = {tool: f"{record.clean}/{record.clean + record.failures}"
+              + (f", {record.unknown} unknown" if record.unknown else "")
+              for tool, record in records.items()}
+    tool_width = max(len(tool) for tool in records)
+    score_width = max(len(score) for score in scores.values())
+
+    lines = ["Trust", trust.summary_line(records.values())]
+    for tool, record in records.items():
+        label = trust.LABELS[record.state]
+        reason = record.reason.removeprefix(f"{label}: ")  # the state is already said
+        lines.append(f"{tool:<{tool_width}}  {label:<11}  {scores[tool]:<{score_width}}  {reason}")
+    return lines
 
 
 def _count_table(counts):

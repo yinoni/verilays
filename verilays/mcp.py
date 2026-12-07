@@ -5,18 +5,10 @@ from psycopg.rows import dict_row
 
 from verilays import parse_duration
 from verilays.report import NEEDS_ATTENTION, attention_line
+from verilays.store import FINAL
 
 LIMIT = 50
 MAX_LIMIT = 500
-
-# A final verdict can't change any more. verified_late, ambiguous, expired and failed are final when set.
-# verified is final once the deadline passes. missing and mismatch are final once the late deadline
-# passes (as long again after the deadline as the action had before it); before that, a later check
-# can still find the write and make it verified_late.
-FINAL = ("(a.status IN ('verified_late', 'ambiguous', 'expired', 'failed')"
-         " OR (a.status = 'verified' AND a.deadline_at <= now())"
-         " OR (a.status IN ('missing', 'mismatch')"
-         "     AND a.deadline_at + (a.deadline_at - a.created_at) <= now()))")
 
 LIST_ACTIONS_DESCRIPTION = (
     "Actions recorded by Verilays, newest first. With no filters it returns the actions that need"
