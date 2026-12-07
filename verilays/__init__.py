@@ -270,7 +270,8 @@ def _postgres(tool_name: str | None = None, *, table: str, db: str | None = None
 def _mysql(tool_name: str | None = None, *, table: str, db: str | None = None, url_env: str | None = None,
            lookup_field: str | dict, fields_to_compare: list[str] | dict | None = None,
            deadline: str = "1m", duplicate_window: str = "1m", exists: bool = True,
-           expected: dict | None = None, from_state: bool = False) -> Callable:
+           expected: dict | None = None, from_state: bool = False,
+           trust: dict | None = None) -> Callable:
     """The worker reads the database's URL from VERILAYS_MYSQL and checks the row with mysql_row_matches.
 
     db: only when the agent writes to more than one database; db="crm" reads VERILAYS_MYSQL_CRM instead.
@@ -299,7 +300,7 @@ def _mysql(tool_name: str | None = None, *, table: str, db: str | None = None, u
         return lambda fn: _leave_unchecked(fn, tool_name, error)
 
     record = _action(tool_name, system="mysql", check=dataclasses.asdict(check), deadline=deadline,
-                     from_state=from_state)
+                     from_state=from_state, trust=trust)
 
     return _require_arguments(record, tool_name, check.fields_to_compare.values(), from_state)
 
