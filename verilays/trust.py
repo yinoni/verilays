@@ -13,6 +13,7 @@ from verilays.store import FINAL
 
 NEEDS = 50  # how many counted actions the rule looks at
 ALLOWED_FAILURES = 0
+MAX_NEEDS = 100_000
 
 TRUSTED, NOT_TRUSTED, NEW = "trusted", "not_trusted", "new"
 LABELS = {TRUSTED: "trusted", NOT_TRUSTED: "not trusted", NEW: "new"}
@@ -24,6 +25,73 @@ _COUNTED = f"{FINAL} AND ({_FAILURE} OR a.status IN ('verified', 'verified_late'
 # (a restarted worker checks it again) and is shown all the same.
 _UNKNOWN = (f"a.duplicate_of IS NULL AND (a.status = 'check_error'"
             f" OR (a.status IN ('ambiguous', 'expired') AND {FINAL}))")
+
+
+@dataclasses.dataclass(frozen=True)
+class Rule:
+    """At most allowed_failures failures in the newest `needs` counted actions, counting from since."""
+    needs: int = NEEDS
+    allowed_failures: int = ALLOWED_FAILURES
+    since: datetime.datetime | None = None
+
+    def saved(self):
+        """As stored with each action."""
+        return {"needs": self.needs, "allowed_failures": self.allowed_failures,
+                "since": self.since.isoformat() if self.since else None}
+
+
+def parse_rule(value):
+    """{"needs": 100, "allowed_failures": 1, "since": "2026-12-07"}, each optional → a Rule.
+
+    Anything else raises ValueError.
+    """
+    if not isinstance(value, dict):
+        raise ValueError(f"trust must be a dict, got {value!r}")
+    unknown = set(value) - {"needs", "allowed_failures", "since"}
+    if unknown:
+        raise ValueError(f"trust has no setting {sorted(map(str, unknown))}")
+    settings = {key: setting for key, setting in value.items() if setting is not None}
+    needs = _whole_number(settings, "needs", NEEDS, 1)
+    allowed = _whole_number(settings, "allowed_failures", ALLOWED_FAILURES, 0)
+    if needs > MAX_NEEDS:
+        raise ValueError(f"needs must be at most {MAX_NEEDS:,}, got {needs!r}")
+    if allowed >= needs:  # the tool would be trusted with every action failing
+        raise ValueError(f"allowed_failures must be less than needs ({needs}), got {allowed}")
+    return Rule(needs, allowed, _moment(settings["since"]) if "since" in settings else None)
+
+
+def _whole_number(settings, key, default, lowest):
+    number = settings.get(key, default)
+    if type(number) is not int or number < lowest:  # not bool, which is an int too
+        raise ValueError(f"{key} must be a whole number of at least {lowest}, got {number!r}")
+    return number
+
+
+def _moment(since):
+    """A date or timestamp, as text or as an object, read as UTC when it has no zone."""
+    if isinstance(since, str):
+        since = datetime.datetime.fromisoformat(since)
+    elif isinstance(since, datetime.date) and not isinstance(since, datetime.datetime):
+        since = datetime.datetime.combine(since, datetime.time())
+    if not isinstance(since, datetime.datetime):
+        raise ValueError(f"since must be a date or an ISO timestamp, got {since!r}")
+    return since if since.tzinfo else since.replace(tzinfo=datetime.timezone.utc)
+
+
+def saved_rule(conn, tool):
+    """The rule saved with the tool's newest action; the defaults when it saved none."""
+    # to_jsonb, so a store from before the trust column reads as having no rule.
+    row = conn.execute(
+        "SELECT to_jsonb(a) -> 'trust' AS trust FROM verilays_actions a WHERE a.action_type = %s"
+        " ORDER BY a.created_at DESC, a.action_id LIMIT 1",
+        (tool,),
+    ).fetchone()
+    if row is None or row["trust"] is None:
+        return Rule()
+    try:
+        return parse_rule(row["trust"])
+    except (ValueError, TypeError):
+        return Rule()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -53,32 +121,34 @@ def unreadable(why):
     return TrustRecord(NOT_TRUSTED, f"not trusted: {why}")
 
 
-def read(conn, tool, needs=NEEDS, allowed_failures=ALLOWED_FAILURES):
-    """The tool's record, from a connection that returns dict rows."""
+def read(conn, tool, rule=None):
+    """The tool's record, from a connection that returns dict rows. Without rule, the saved one."""
+    rule = rule or saved_rule(conn, tool)
+    after = " AND a.created_at >= %s" if rule.since else ""
     window = conn.execute(
         f"SELECT a.action_id, a.status, a.duplicate_of, a.created_at, {_FAILURE} AS failure"
-        f" FROM verilays_actions a WHERE a.action_type = %s AND {_COUNTED}"
+        f" FROM verilays_actions a WHERE a.action_type = %s AND {_COUNTED}{after}"
         " ORDER BY a.created_at DESC, a.action_id LIMIT %s",
-        (tool, needs),
+        (tool, *([rule.since] if rule.since else []), rule.needs),
     ).fetchall()
-    # Unknowns from the same stretch of time as the window; all of them while the window isn't full.
-    oldest = window[-1]["created_at"] if len(window) == needs else None
+    # Unknowns from the same stretch of time as the window; all since the start while it isn't full.
+    start = window[-1]["created_at"] if len(window) == rule.needs else rule.since
     unknown = conn.execute(
         f"SELECT count(*) AS n FROM verilays_actions a WHERE a.action_type = %s AND {_UNKNOWN}"
-        + (" AND a.created_at >= %s" if oldest else ""),
-        (tool, oldest) if oldest else (tool,),
+        + (" AND a.created_at >= %s" if start else ""),
+        (tool, start) if start else (tool,),
     ).fetchone()["n"]
-    return _judge(window, unknown, needs, allowed_failures)
+    return _judge(window, unknown, rule)
 
 
-def read_with_timeout(dsn, tool, seconds):
+def read_with_timeout(dsn, tool, seconds, rule=None):
     """The record over a read-only connection that gives up on a store that is slow or silent."""
     # Set on the connection, not passed as options=, which would replace the DSN's own (a search_path, say).
     # connect_timeout ends an abandoned attempt instead of leaving it for psycopg's 130 seconds.
     with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=max(2, math.ceil(seconds))) as conn:
         conn.read_only = True
         conn.execute(f"SET LOCAL statement_timeout = {max(int(seconds * 1000), 1)}")
-        return read(conn, tool)
+        return read(conn, tool, rule)
 
 
 def summary_line(records):
@@ -91,8 +161,9 @@ def summary_line(records):
     return f"{clean:,} of {counted:,} clean across {_plural(len(records), 'tool')}: {states}"
 
 
-def _judge(window, unknown, needs, allowed_failures):
+def _judge(window, unknown, rule):
     """window: the newest counted actions, newest first."""
+    needs, allowed_failures = rule.needs, rule.allowed_failures
     failed = [row for row in window if row["failure"]]
     clean = len(window) - len(failed)
     last = failed[0] if failed else None
@@ -104,14 +175,15 @@ def _judge(window, unknown, needs, allowed_failures):
                   f" {_plural(len(failed), 'failure')} in the last {len(window)}, allows {allowed_failures}")
     elif len(window) < needs:
         state = NEW
-        reason = f"new: checked {_plural(len(window), 'time')}, needs {needs}"
+        start = f" since {_day(rule.since)}" if rule.since else ""
+        reason = f"new: checked {_plural(len(window), 'time')}{start}, needs {needs}"
     else:
         state = TRUSTED
         reason = f"{clean} of the last {len(window)} clean"
 
     return TrustRecord(
         state, reason, clean=clean, failures=len(failed), unknown=unknown, needs=needs,
-        allowed_failures=allowed_failures,
+        allowed_failures=allowed_failures, since=rule.since.isoformat() if rule.since else None,
         last_failure={"status": _label(last), "action_id": str(last["action_id"]),
                       "at": last["created_at"].isoformat()} if last else None,
         clean_since=clean_run[-1]["created_at"].isoformat() if clean_run else None,

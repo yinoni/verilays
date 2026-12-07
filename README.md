@@ -219,11 +219,29 @@ cancel_booking    new          1/1, 1 unknown  checked 1 time, needs 50
 issue_refund      not trusted  0/1             mismatch on 3 Dec, action 6b909e47: 1 failure in the last 1, allows 0
 ```
 
-The rule is **no failures in the last 50 counted actions**:
+The default rule is **no failures in the last 50 counted actions**:
 
 - **trusted**: it has 50 counted actions, and none failed.
 - **not trusted**: at least one of them failed. Once 50 clean actions have followed, it's trusted again.
 - **new**: nothing failed, but it has fewer than 50.
+
+Set a tool's own rule on its decorator, any decorator:
+
+```python
+@verilays.action.postgres("issue_refund", table="orders", lookup_field="order_id",
+                          expected={"status": "REFUNDED"},
+                          trust={"needs": 200, "allowed_failures": 2, "since": "2026-12-07"})
+```
+
+| setting | means | default |
+|---|---|---|
+| `needs` | how many of the newest counted actions the rule looks at | 50 |
+| `allowed_failures` | how many of those may fail; less than `needs` | 0 |
+| `since` | count only from this date or ISO timestamp (UTC unless it says otherwise), for example after you change the prompt or model | all history |
+
+A setting that makes no sense (`needs: "50"`, a misspelled name) logs a warning and the tool is judged by the defaults. It still runs and is still checked.
+
+The rule is saved with each action, so the report reads the same one. After you change it, your app uses the new rule at once, and the report catches up with the tool's next action.
 
 What counts:
 
@@ -246,7 +264,7 @@ if not record:                             # true only when trusted
 
 `record.state` is `"trusted"`, `"not_trusted"` or `"new"`, and the record also has the counts and the last failure. The call never raises. If the history can't be read within a second (`timeout="3s"` changes that), the answer is not trusted. It waits for the database on the calling thread, so in async code run it with `asyncio.to_thread`. Verilays never blocks or approves anything itself.
 
-To see it by hand, run the [demo](#demo): its report opens with the trust of each tool.
+To see it by hand, run the [demo](#demo): its report opens with the trust of each tool, and `create_booking` is not trusted. Then add `trust={"needs": 5, "allowed_failures": 2}` to its decorator in `examples/bookings_demo/__main__.py` and run it again: with two failures allowed, it reads `trusted`.
 
 ## How it works
 
