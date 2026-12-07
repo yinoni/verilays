@@ -85,6 +85,14 @@ def test_since_takes_a_date_or_a_timestamp_and_reads_it_as_utc(db, since):
     assert record.since.startswith("2000-01-01T") and record.since.endswith("+00:00")
 
 
+@pytest.mark.parametrize("since", ["0001-01-01", "9999-12-31T23:59:59Z", "0001-01-01T05:00:00+05:00"])
+def test_a_since_at_the_edge_of_the_calendar_still_reads(db, monkeypatch, since):
+    declare(since=since)()
+
+    assert verilays.trusted("book").state == "new"
+    assert "needs 50" in report(monkeypatch)
+
+
 def test_a_since_in_the_future_counts_nothing(db):
     declare(since="2999-01-01")
     history(db, "book", ["verified", "mismatch", "expired"])
@@ -180,6 +188,8 @@ def test_every_decorator_takes_a_rule(db):
     {"needs": 0}, {"needs": -5}, {"needs": "50"}, {"needs": 2.5}, {"needs": True}, {"needs": 10**30},
     {"allowed_failures": -1}, {"allowed_failures": "0"}, {"needs": 5, "allowed_failures": 5},
     {"since": "yesterday"}, {"since": 1733500000}, {"since": ""}, {"need": 5}, "50", 50, ["needs"],
+    # Real timestamps that fall off the calendar once read as UTC.
+    {"since": "0001-01-01T00:00:00+05:00"}, {"since": "9999-12-31T23:00:00-05:00"},
 ])
 def test_a_bad_rule_falls_back_to_the_defaults_and_the_tool_is_still_checked(db, caplog, bad):
     with caplog.at_level(logging.WARNING, logger="verilays"):
@@ -260,3 +270,14 @@ def test_a_tool_without_a_rule_is_still_recorded_when_the_column_cannot_be_added
     book()
 
     assert db.execute("SELECT count(*) AS n FROM verilays_actions").fetchone()["n"] == 1
+
+
+def test_a_tool_with_a_rule_is_still_recorded_when_the_column_cannot_be_added(db, caplog):
+    db.execute("ALTER TABLE verilays_actions DROP COLUMN trust")
+
+    with caplog.at_level(logging.WARNING, logger="verilays"):
+        assert declare(needs=2)() == "done"
+
+    assert db.execute("SELECT action_type, status FROM verilays_actions").fetchall() == [
+        {"action_type": "book", "status": "pending"}]
+    assert "without its trust rule" in caplog.text

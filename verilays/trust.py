@@ -75,7 +75,11 @@ def _moment(since):
         since = datetime.datetime.combine(since, datetime.time())
     if not isinstance(since, datetime.datetime):
         raise ValueError(f"since must be a date or an ISO timestamp, got {since!r}")
-    return since if since.tzinfo else since.replace(tzinfo=datetime.timezone.utc)
+    since = since if since.tzinfo else since.replace(tzinfo=datetime.timezone.utc)
+    try:  # converted here, so a date that falls off the calendar in UTC is a bad rule, not a crash later
+        return since.astimezone(datetime.timezone.utc)
+    except OverflowError:
+        raise ValueError(f"since is out of range: {since.isoformat()}") from None
 
 
 def saved_rule(conn, tool):
