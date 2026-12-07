@@ -150,23 +150,29 @@ def read(conn, tool, rule=None):
     ).fetchone()
     record = _judge(window, others["unknown"], others["waiting"], rule)
     if len(window) == rule.needs and not record.failures:  # the clean run may go back further than these
-        record = dataclasses.replace(record, clean_since=_clean_run_start(conn, tool, rule).isoformat())
+        start = _clean_run_start(conn, tool, rule)
+        if start:
+            record = dataclasses.replace(record, clean_since=start.isoformat())
     return record
 
 
 def _clean_run_start(conn, tool, rule):
-    """When the first counted action after the tool's newest failure was recorded."""
+    """When the first counted action after the tool's newest failure was recorded.
+
+    None when none is later than it, which takes actions recorded at the very same moment.
+    """
     counted = f"FROM verilays_actions a WHERE a.action_type = %s AND {_COUNTED}" + (
         " AND a.created_at >= %s" if rule.since else "")
     values = (tool, *([rule.since] if rule.since else []))
     # shortcut: with no failure this reads back through the tool's whole history (about 60 ms per million
     # actions); add an index on failures if trusted() gets near its timeout.
-    return conn.execute(
+    first = conn.execute(
         f"SELECT a.created_at {counted} AND a.created_at >"
         f" COALESCE((SELECT max(a.created_at) {counted} AND {_FAILURE}), '-infinity')"
         " ORDER BY a.created_at LIMIT 1",
         values * 2,
-    ).fetchone()["created_at"]
+    ).fetchone()
+    return first["created_at"] if first else None
 
 
 def read_all(conn):
