@@ -478,10 +478,10 @@ def test_mcp_without_the_extra_says_to_install_it(monkeypatch):
     assert "verilays[mcp]" in result.output
 
 
-def over_mcp(tool, arguments):
+def over_mcp(tool, arguments, dsn=DSN):
     """Call a tool through the server, as an agent's client does."""
     async def call():
-        async with Client(build_server(DSN)) as client:
+        async with Client(build_server(dsn)) as client:
             return await client.call_tool(tool, arguments)
 
     return asyncio.run(call())
@@ -504,3 +504,16 @@ def test_the_server_returns_the_summary_with_the_trust(db):
     answer = json.loads(over_mcp("summary", {}).content[0].text)
 
     assert answer["tools"]["book"]["trust"]["state"] == "not_trusted"
+
+
+@pytest.mark.parametrize("dsn,reason", [
+    ("postgresql://x:y@127.0.0.1:1/z", "couldn't reach the action store"),
+    (make_conninfo(DSN, options="-c search_path=nowhere"), "no Verilays actions table"),
+])
+def test_a_store_that_cannot_be_read_tells_the_agent_so(db, dsn, reason):
+    for tool in ("summary", "list_actions"):
+        result = over_mcp(tool, {}, dsn)
+
+        assert result.is_error
+        assert reason in result.content[0].text
+        assert "127.0.0.1" not in result.content[0].text  # the address stays with the server

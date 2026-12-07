@@ -1,4 +1,5 @@
 import dataclasses
+import logging
 from datetime import datetime, timezone
 
 import psycopg
@@ -7,6 +8,8 @@ from psycopg.rows import dict_row
 from verilays import parse_duration, trust
 from verilays.report import NEEDS_ATTENTION, attention_line
 from verilays.store import FINAL
+
+log = logging.getLogger(__name__)
 
 LIMIT = 50
 MAX_LIMIT = 500
@@ -102,7 +105,7 @@ SUMMARY_DESCRIPTION = (
 def connect_read_only(dsn):
     # Postgres refuses writes on this connection even if the DSN's user is allowed to write.
     # Set on the connection, not passed as options=, which would replace the DSN's own (a search_path, say).
-    conn = psycopg.connect(dsn, row_factory=dict_row)
+    conn = psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10)
     conn.read_only = True
     return conn
 
@@ -309,12 +312,19 @@ def build_server(dsn):
     from mcp.types import ToolAnnotations
 
     def answer(function, **arguments):
-        # The server keeps a crash's text to itself. A bad argument is not one: say what was wrong,
-        # so the agent can ask again.
+        # The server keeps a crash's text to itself, and an agent told nothing may make something up. Say
+        # what was wrong where that is known, without the store's address or the database's own words.
         try:
             return function(dsn, **arguments)
         except ValueError as e:
             raise ToolError(str(e)) from None
+        except psycopg.errors.UndefinedTable:
+            raise ToolError("no Verilays actions table in this database: is VERILAYS_DSN the one your app passes"
+                            " to verilays.init?") from None
+        except psycopg.OperationalError as e:
+            log.warning("couldn't read the action store: %s", e)
+            raise ToolError("couldn't reach the action store: check VERILAYS_DSN and that Postgres is running, so"
+                            " nothing is known about any tool right now") from None
 
     server = MCPServer("verilays")
 
