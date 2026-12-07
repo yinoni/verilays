@@ -27,7 +27,8 @@ _COUNTED = f"{FINAL} AND ({_FAILURE} OR a.status IN ('verified', 'verified_late'
 _UNKNOWN = (f"a.duplicate_of IS NULL AND (a.status = 'check_error'"
             f" OR (a.status IN ('ambiguous', 'expired') AND {FINAL}))")
 # Pending, and a verdict that can still change. It isn't counted yet, but it may become a failure.
-_WAITING = f"a.status <> 'check_error' AND NOT {FINAL}"
+# A check_error is unknown instead, unless it repeats an earlier action: that one will count as a failure.
+_WAITING = f"(a.status <> 'check_error' OR a.duplicate_of IS NOT NULL) AND NOT {FINAL}"
 
 
 @dataclasses.dataclass(frozen=True)

@@ -131,6 +131,15 @@ def test_the_report_says_how_many_actions_are_still_waiting_next_to_the_score(db
     assert "2/2, 1 waiting" in report(monkeypatch).splitlines()[1]
 
 
+def test_a_repeat_the_worker_could_not_check_is_waiting_because_it_will_count_as_a_failure(db):
+    [first, *_] = history(db, "book", ["verified"] * 50, start=2 * HOUR)
+    seed(db, "book", "check_error", duplicate_of=first, seconds_ago=HOUR)
+
+    record = verilays.trusted("book")
+
+    assert (record.state, record.unknown, record.waiting) == ("trusted", 0, 1)
+
+
 def test_an_action_older_than_the_ones_judged_is_not_waited_for(db):
     seed(db, "book", "pending", seconds_ago=2 * HOUR)  # whatever it turns out to be, 50 newer ones are judged
     history(db, "book", ["verified"] * 50)
