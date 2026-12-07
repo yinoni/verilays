@@ -46,26 +46,32 @@ SUMMARY_DESCRIPTION = (
     " \"failing_since_at\": \"2026-12-01T09:20:00+00:00\", \"example_action_id\": \"...\"}}}}, \"previous_window\":"
     " {\"mismatch\": 0}, \"verified\": 40, \"verified_late\": 2, \"duplicates\": 1,"
     " \"still_checking\": {\"pending\": 1, \"mismatch\": 1},"
-    " \"systems\": [\"postgres\"]}}}. Every action is counted once, in needs_attention, verified,"
-    " verified_late or still_checking."
+    " \"recorded\": 51, \"systems\": [\"postgres\"]}}}. recorded: how many actions the tool has (inside since)."
+    " Each is counted once, in needs_attention, verified, verified_late or still_checking, except a"
+    " verified one that repeated an earlier action, which is only in duplicates. The number in"
+    " trust.reason's \"in the last N\" is how many counted toward trust, not how many were recorded."
     " What the statuses mean: mismatch, the record is there with different values or, for a delete"
     " tool, still there; missing, the tool"
     " said it worked and no record was found; failed, the tool raised an error; ambiguous, the record"
     " checked out and was then changed or deleted; expired, the check kept failing or couldn't decide"
     " (two records match, say), so nobody knows; check_error, the worker is set up wrong; pending, not found yet."
     " duplicates: how many final actions repeated an earlier one (the same compared values soon after)."
-    " Each is a failure for trust whatever its status, even verified, and is also counted under its own"
-    " status above, so don't add duplicates to needs_attention."
+    " Each is a failure for trust whatever its status, even verified. One that went wrong is also in"
+    " needs_attention, so don't add the two counts up."
     " agent: one line for the whole agent."
+    " tools lists every tool Verilays has recorded. It knows nothing about any other tool the agent has,"
+    " so don't guess whether there are others or how many."
     " trust: whether the tool can be relied on, the same answer verilays.trusted() gives, under the rule saved with the tool's newest action. state is"
     " trusted, not_trusted or new (nothing failed, but fewer than needs actions counted: not trusted yet)."
     " It looks at the newest needs counted actions and allows allowed_failures of them to fail."
+    " How many of those were clean is trust.clean."
     " Toward trust, verified and verified_late are clean; mismatch, missing, failed and any duplicate"
     " are failures; ambiguous, expired and check_error are unknown, shown and not counted; pending and"
     " verdicts that can still change aren't counted yet, so a trusted tool can have a failure waiting in"
     " still_checking. trust.since is the start date of the tool's rule, not this call's since: since"
     " never changes trust, and every tool is listed even with nothing newer than since."
-    " needs_attention: final verdicts that went wrong, by status; each count equals what list_actions"
+    " needs_attention: final verdicts that went wrong or can't be told (ambiguous, expired and"
+    " check_error are not failures), by status; each count equals what list_actions"
     " returns with that status and tool and the same since. oldest is how long ago the oldest of a status"
     " was recorded: hours or days means it has been stuck, minutes means a new problem. by_field, on a"
     " status whose actions have a diff, says which fields differed: how many actions got each one wrong,"
@@ -77,7 +83,7 @@ SUMMARY_DESCRIPTION = (
     " moment as a timestamp; quote that one later, since \"40m ago\" goes stale."
     " previous_window, only with since: the needs_attention counts of the window just before, as long as"
     " this one (for \"1h\", the hour before that)."
-    " verified: final verdicts that checked out by their deadline."
+    " verified: final verdicts that checked out by their deadline and repeated nothing."
     " verified_late: final verdicts that checked out after their deadline, inside the late window"
     " (as long again after the deadline as the action had before it). The write landed, just slowly:"
     " not a failure, and counted apart from verified so a slow tool shows up as slow."
@@ -159,9 +165,9 @@ def list_actions(dsn, status=None, tool=None, run_id=None, since=None, include_p
 def summary(dsn, since=None):
     """{"agent": line, "tools": {tool: {"trust": {...}, "needs_attention": {status: {"count", "oldest",
     "by_field"?}}, "verified": n, "verified_late": n, "duplicates": n, "still_checking": {status: n},
-    "systems": [...], "previous_window"?: {status: n}}}}, each action counted once; duplicates counts
-    again the final ones that repeat an earlier action. by_field is there only for diffs;
-    previous_window only with since. trust is the tool's record, whatever since is."""
+    "recorded": n, "systems": [...], "previous_window"?: {status: n}}}}. duplicates counts the final actions
+    that repeat an earlier one; verified and verified_late leave them out. by_field is there only for
+    diffs; previous_window only with since. trust is the tool's record, whatever since is."""
     if since is None:
         where, current, values = "TRUE", "TRUE", {}
     else:
@@ -227,11 +233,13 @@ def summary(dsn, since=None):
     # Every tool is listed, so one that isn't trusted can't drop out of a short since.
     tools = {name: {"trust": dataclasses.asdict(record), "needs_attention": {},
                     **({"previous_window": {}} if since else {}),
-                    "verified": 0, "verified_late": 0, "duplicates": 0, "still_checking": {}, "systems": []}
+                    "verified": 0, "verified_late": 0, "duplicates": 0, "still_checking": {}, "recorded": 0, "systems": []}
              for name, record in records.items()}
     for row in rows:
         tool = tools[row["tool"]]
         tool["systems"] = sorted(set(tool["systems"]) | set(row["systems"]))
+        if row["current"]:
+            tool["recorded"] += row["n"]
         if row["current"] and row["final"]:
             tool["duplicates"] += row["duplicates"]
         if not row["current"]:
@@ -240,7 +248,7 @@ def summary(dsn, since=None):
         elif not row["final"]:
             tool["still_checking"][row["status"]] = row["n"]
         elif row["status"] in ("verified", "verified_late"):
-            tool[row["status"]] = row["n"]
+            tool[row["status"]] = row["n"] - row["duplicates"]
         else:
             tool["needs_attention"][row["status"]] = {"count": row["n"], "oldest": _ago(row["age"])}
     for row in field_rows:
