@@ -83,6 +83,6 @@ Tell the person:
 - any relative update that is checked only for its result, not its change;
 - how to run the worker in production;
 - that `verilays report` shows every action that needs attention, and why;
-- that the report opens with whether each tool can be relied on (by default, no failures in its last 50 counted actions). Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet. With the MCP server connected, they can ask "Ask Verilays which of my agent's tools I can rely on, and why not the others."
+- that the report opens with whether each tool can be relied on (by default, no failures in its last 50 counted actions). Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet. With the MCP server connected, they can tell their agent "Ask Verilays which of my agent's tools I can rely on, and why not the others."
 
 If a tool needed a custom check for a system others use too, mention that it could become a built-in check for everyone: `CONTRIBUTING.md` in the repo explains how, or they can open an issue. Only mention it once.

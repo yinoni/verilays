@@ -204,7 +204,7 @@ Its tool `list_actions` returns the same actions `verilays report` lists under "
 
 Its tool `summary` answers "which tools can I rely on?": one line for the whole agent, and each tool's trust, the same answer [`verilays.trusted()`](#trust-per-tool) gives (after you change a tool's rule, from its next action). Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet.
 
-To try it by hand, point the server at your store and ask your agent: *"Ask Verilays which of my agent's tools I can rely on, and why not the others."* Name Verilays, or a coding agent may think you mean its own tools.
+To try it by hand, point the server at your store and tell your agent: *"Ask Verilays which of my agent's tools I can rely on, and why not the others."* Name Verilays, or a coding agent may think you mean its own tools.
 
 It also gives each tool's counts: what needs attention by status, how many verified, how many repeated an earlier action, and what's still being checked. For a `mismatch`, `by_field` names the fields that differed, with `failing_since`, when each field started failing, so a new break stands out from an old one. `since` (e.g. `"1h"`) compares it with the window before. It never changes trust.
 
@@ -287,7 +287,7 @@ Everything runs in your infrastructure: the action store is your Postgres, and t
 | `pending` | not found yet; checked again until the deadline |
 | `verified` | the write is there, with the right values |
 | `verified_late` | the write is there with the right values, but was first seen after the deadline, inside the late window (the report and the Langfuse score say how late) |
-| `mismatch` | the write is there, with different values (the report shows the diff) |
+| `mismatch` | the write is there, with different values (the report shows the diff); for a delete tool, the record is still there |
 | `missing` | still not found when the late window ends (twice the deadline) |
 | `ambiguous` | verified, then changed or deleted before the deadline |
 | `failed` | the tool raised; the agent got the same exception |
