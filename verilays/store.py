@@ -6,7 +6,7 @@ from functools import partial
 import logging
 
 import psycopg
-from psycopg.rows import tuple_row
+from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 
 log = logging.getLogger(__name__)
@@ -215,6 +215,8 @@ def upgrade(conn, lock_timeout="2s"):
 
 def insert_action(dsn, action_type, system, params, result, deadline=datetime.timedelta(minutes=1),
                   status="pending", error=None, check=None, run_id=None, span_id=None, trust=None, client=None):
+    """Insert one action and return its row, as the worker reads it.
+    None when it can't be recorded, with a warning."""
     # Named only when there is a value, so a store without the column still records every other action.
     optional = {name: value for name, value in
                 (("trust", _jsonb(trust) if trust else None), ("client", client)) if value is not None}
@@ -222,15 +224,15 @@ def insert_action(dsn, action_type, system, params, result, deadline=datetime.ti
     placeholders = ", %s" * len(optional)
     # shortcut: one connection per call; add a pool if tool-call latency shows it.
     try:
-        with psycopg.connect(dsn, connect_timeout=5) as conn:
-            conn.execute(
+        with psycopg.connect(dsn, connect_timeout=5, row_factory=dict_row) as conn:
+            return conn.execute(
                 f"""INSERT INTO verilays_actions
                    (action_type, system, params, result, status, next_check_at, deadline_at, error, "check", run_id,
                     span_id{columns})
-                   VALUES (%s, %s, %s, %s, %s, now(), now() + %s, %s, %s, %s, %s{placeholders})""",
+                   VALUES (%s, %s, %s, %s, %s, now(), now() + %s, %s, %s, %s, %s{placeholders}) RETURNING *""",
                 (action_type, system, _jsonb(params), _jsonb(result), status, deadline, error,
                  _jsonb(check) if check else None, run_id, span_id, *optional.values()),
-            )
+            ).fetchone()
     except psycopg.errors.UndefinedColumn as e:
         # A column couldn't be added (a role that doesn't own the table, say).
         if client is not None and '"client"' in str(e):
@@ -243,5 +245,5 @@ def insert_action(dsn, action_type, system, params, result, deadline=datetime.ti
             raise
         # Checking the action matters more than saving its rule.
         log.warning("%s recorded without its trust rule: the store has no trust column", action_type)
-        insert_action(dsn, action_type, system, params, result, deadline, status, error, check, run_id, span_id,
-                      client=client)
+        return insert_action(dsn, action_type, system, params, result, deadline, status, error, check, run_id,
+                             span_id, client=client)
