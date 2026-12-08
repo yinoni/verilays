@@ -6,10 +6,12 @@ import json
 import psycopg
 from click.testing import CliRunner
 
+import verilays
 from tests.conftest import DSN
 from tests.test_webhook import webhook  # noqa: F401 - a fixture
 from tests.test_worker import SECOND, book_tool, late_deadline, only_row
 from verilays import chain
+from verilays.checks import CheckResult
 from verilays.cli import main
 from verilays.worker import run_once
 
@@ -272,3 +274,44 @@ def test_proof_with_an_unreadable_url_never_shows_it(tmp_path):
     assert result.exit_code != 0
     assert "VERILAYS_DSN" in result.output
     assert "s3cret" not in result.output + repr(result.exception)
+
+
+def test_a_proof_names_the_fields_that_differed_but_not_what_the_record_held(bookings, tmp_path, monkeypatch):
+    monkeypatch.setenv("VERILAYS_POSTGRES", DSN)
+    other = bookings.execute("INSERT INTO bookings (room, start_time) VALUES (7, '16:45') RETURNING id").fetchone()["id"]
+
+    @verilays.action.postgres("move_booking", table="bookings", lookup_field="id", fields_to_compare=["room"])
+    def move_booking(id, room):
+        return {"id": id}  # another customer's booking: nothing was written
+
+    move_booking(id=other, room=3)
+    row = only_row(bookings)
+    run_once(now=late_deadline(row))
+    path = make_proof(tmp_path, row["action_id"])
+    [entry] = contents(json.loads(path.read_text()))
+    result = verify(path)
+
+    assert entry["evidence"] == {"key": {"id": other}, "differed": ["room"]}
+    assert "room: differed from what was expected" in result.output
+    assert f"Looked up id={other}" in result.output
+    # The vendor still sees the values, in the action's own row.
+    assert only_row(bookings)["evidence"]["diff"] == {"room": {"expected": 3, "got": "7"}}
+
+
+def test_nothing_a_custom_check_read_reaches_the_proof(db, tmp_path):
+    def check(params, result, row):
+        return CheckResult.mismatch(key={"owner": "Yossi Cohen"}, address="12 Herzl St",
+                                    late_by_seconds="Yossi Cohen",
+                                    diff={"note": {"expected": "door", "got": "ring Yossi twice"}})
+
+    @verilays.action("set_note", system="shop", verify=check)
+    def set_note():
+        pass
+
+    set_note()
+    row = only_row(db)
+    run_once(now=late_deadline(row))
+    path = make_proof(tmp_path, row["action_id"])
+
+    assert contents(json.loads(path.read_text()))[0]["evidence"] == {"differed": ["note"]}
+    assert "Yossi" not in path.read_text() and "Herzl" not in path.read_text()

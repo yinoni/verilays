@@ -71,6 +71,29 @@ def _final_at(row):
     return final.isoformat()
 
 
+def _sealed_evidence(row):
+    """The part of the row's evidence that goes into the chain, and so into proofs.
+
+    Never a value a check read from the checked system: when a tool names the wrong record, that value is
+    someone else's. The names of the fields that differed are kept, and for the built-in checks, what was
+    looked up, which is the tool's own value.
+    """
+    evidence = row["evidence"]
+    if not isinstance(evidence, dict):
+        return None
+    sealed = {}
+    if row.get("check"):  # a built-in check, so these names mean what the built-in checks put there
+        sealed = {name: evidence[name] for name in ("key", "rows", "events") if name in evidence}
+    if isinstance(evidence.get("diff"), dict):
+        sealed["differed"] = sorted(evidence["diff"])
+    for name in ("still_exists", "changed_after_verify"):
+        if evidence.get(name) is True:
+            sealed[name] = True
+    if type(evidence.get("late_by_seconds")) is int:
+        sealed["late_by_seconds"] = evidence["late_by_seconds"]
+    return sealed
+
+
 def _content(row, client, seq, previous, duplicate_of, replaces=None):
     """What the hash covers: the action's verdict, or with replaces, a later check of it."""
     return {
@@ -81,7 +104,7 @@ def _content(row, client, seq, previous, duplicate_of, replaces=None):
         "tool": row["action_type"],
         "system": row["system"],
         "status": row["status"],
-        "evidence": row["evidence"],
+        "evidence": _sealed_evidence(row),
         "checker_version": row["checker_version"],
         "duplicate_of": str(duplicate_of) if duplicate_of else None,
         # A re-check's verdict is the one its row last got.
