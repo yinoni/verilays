@@ -95,8 +95,10 @@ def run_once(now=None):
     changed it after the agent's write, so it becomes ambiguous (final), never a failure.
     A check that raises keeps the row's status until its late deadline, then expired.
     Every verdict that is final by now is then sealed into the chain (see chain.py).
+    A sealed verdict that has changed since is added to the chain as a re-check, never rewritten.
     With VERILAYS_WEBHOOK_URL set, every final failure is then sent there once (see _notify),
-    so is every change in a tool's trust (see _notify_trust), and each chain's head (see _notify_heads).
+    so is every change in a tool's trust (see _notify_trust) and every re-check (see _notify_rechecks),
+    and each chain's head (see _notify_heads).
     With an OTLP exporter set, every final verdict in a trace is then sent as a span once (see _export_spans).
     """
     # A row that stays pending must not come back in this pass, so each batch starts after the last one.
@@ -153,6 +155,10 @@ def run_once(now=None):
                     _notify_trust(conn, webhook_url, sending=answered)
                 except Exception as e:
                     log.warning("trust changes not checked this pass: %r", e)
+                try:
+                    _notify_rechecks(conn, webhook_url)
+                except Exception as e:
+                    log.warning("re-checks not announced this pass: %r", e)
                 try:
                     _notify_heads(conn, webhook_url, now)
                 except Exception as e:
@@ -302,13 +308,41 @@ def _notify(conn, now, url):
 
 
 def _chain_entry(conn, action_id):
-    """The verdict's place in its chain for the failure message, or None. A failure is sent either way."""
+    """The place of the action's newest entry in its chain, as {"seq", "hash"}, for the failure message,
+    or None. A failure is sent either way."""
     try:
         with conn.transaction():
-            return chain.verdict_entry(conn, action_id)
+            entry = chain.latest_entry(conn, action_id)
     except psycopg.Error as e:
         log.warning("couldn't read the chain: %r", e)
         return None
+    return {"seq": entry["seq"], "hash": entry["hash"]} if entry else None
+
+
+def _webhook_answered(error):
+    """Whether a failed send reached the webhook, so the next message is still worth trying."""
+    return isinstance(error, urllib.error.HTTPError) or not isinstance(error, OSError)
+
+
+def _notify_rechecks(conn, url):
+    """Announce each re-check entry once. A refused one is tried next pass; when the webhook can't be
+    reached at all, this stops, so a down webhook costs one timeout per pass here."""
+    with conn.transaction():
+        due = chain.unannounced_rechecks(conn)
+    for entry in due:
+        try:
+            with conn.transaction():
+                # Noted before sending and rolled back if that fails. A second worker waits here, then
+                # finds it noted.
+                noted = conn.execute("INSERT INTO verilays_notices (client, seq) VALUES (%s, %s)"
+                                     " ON CONFLICT DO NOTHING", (entry["client"], entry["seq"])).rowcount
+                if noted:
+                    webhook.send_recheck(url, json.loads(entry["before"]), json.loads(entry["content"]),
+                                         entry["hash"])
+        except Exception as e:
+            log.warning("re-check at entry %s not sent to the webhook, retrying next pass: %r", entry["seq"], e)
+            if not _webhook_answered(e):
+                return
 
 
 def _notify_heads(conn, url, now):
@@ -340,8 +374,7 @@ def _notify_heads(conn, url, now):
             except Exception as e:
                 log.warning("head of %s not sent to the webhook, retrying next pass: %r",
                             client or "the default chain", e)
-                answered = isinstance(e, urllib.error.HTTPError) or not isinstance(e, OSError)
-                if answered:
+                if _webhook_answered(e):
                     continue
                 return
             conn.execute("UPDATE verilays_heads SET seq = %s, hash = %s, sent_at = %s WHERE client = %s",

@@ -1,5 +1,6 @@
-"""JSON POSTs to the URL in VERILAYS_WEBHOOK_URL: each final failure, each change in a tool's trust, and
-each client's chain head. Every kind but the failure has an `event` field.
+"""JSON POSTs to the URL in VERILAYS_WEBHOOK_URL: each final failure, each change in a tool's trust,
+each re-check of a sealed verdict, and each client's chain head. Every kind but the failure has an
+`event` field.
 """
 import dataclasses
 import datetime
@@ -82,6 +83,27 @@ def payload(row, chain_entry=None):
     }
 
 
+def recheck_payload(before, after, entry_hash):
+    """A sealed verdict that changed. before and after are the two entries' contents."""
+    client, status, version = after["client"], after["status"], after["checker_version"]
+    for_client = f" for {client}" if client else ""
+    by = f" by verilays {version}" if version else ""
+    change = (f"was {before['status']}, now {status}" if status != before["status"]
+              else f"still {status}, with different details")
+    return {
+        "event": "recheck",
+        "text": f"{after['tool']} action {after['action_id'][:8]}{for_client} was re-checked{by}: {change}.",
+        "client": client,
+        "action_id": after["action_id"],
+        "tool_name": after["tool"],
+        "previous_status": before["status"],
+        "status": status,
+        "previous_checker_version": before["checker_version"],
+        "checker_version": version,
+        "chain_entry": {"seq": after["seq"], "hash": entry_hash},
+    }
+
+
 def head_payload(client, seq, head, final_at):
     """A chain's head: seq entries sealed, the newest with hash `head` and final at `final_at`."""
     when = datetime.datetime.fromisoformat(final_at).astimezone(datetime.timezone.utc)
@@ -120,6 +142,11 @@ def trust_payload(tool_name, previous, record):
 def send(url, row, chain_entry):
     """POST the row's failure to url. Raises if the webhook doesn't answer with a 2xx in time."""
     _post(url, payload(row, chain_entry))
+
+
+def send_recheck(url, before, after, entry_hash):
+    """POST a re-check to url. Raises like send."""
+    _post(url, recheck_payload(before, after, entry_hash))
 
 
 def send_head(url, client, seq, head, final_at):
