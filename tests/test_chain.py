@@ -254,3 +254,21 @@ def test_proof_of_an_unknown_action_is_a_clear_error(db, tmp_path):
     assert not_an_id.exit_code != 0
     assert "booking-412 isn't an action id" in not_an_id.output
     assert not (tmp_path / "p.json").exists()
+
+
+def test_proof_takes_a_sqlalchemy_url(bookings, tmp_path):
+    [row] = book_and_seal(bookings)
+
+    result = CliRunner().invoke(main, ["proof", str(row["action_id"]), "--out", str(tmp_path / "p.json")],
+                                env={"VERILAYS_DSN": DSN.replace("postgresql://", "postgresql+psycopg://")})
+
+    assert result.exit_code == 0, result.output
+
+
+def test_proof_with_an_unreadable_url_never_shows_it(tmp_path):
+    result = CliRunner().invoke(main, ["proof", "00000000-0000-0000-0000-000000000000"],
+                                env={"VERILAYS_DSN": "postgresql://verilays:s3cret%zz@localhost:1/store"})
+
+    assert result.exit_code != 0
+    assert "VERILAYS_DSN" in result.output
+    assert "s3cret" not in result.output + repr(result.exception)

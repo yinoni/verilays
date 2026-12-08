@@ -9,6 +9,8 @@ import threading
 from pathlib import Path
 
 import click
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 import verilays
 from verilays.chain import default_chain_warning, ProofError, build_proof, verify as verify_proof
@@ -99,14 +101,19 @@ def proof(action_id, out):
     """Write the proof of one action's sealed verdict, to hand to whoever asks about it."""
     if "VERILAYS_DSN" not in os.environ:
         raise click.ClickException("no DSN: set VERILAYS_DSN to the action store's URL")
+    dsn = plain_postgres_url(os.environ["VERILAYS_DSN"])
     try:
-        built = build_proof(os.environ["VERILAYS_DSN"], action_id)
+        conninfo_to_dict(dsn)
+    except psycopg.ProgrammingError:  # its message quotes the URL, password included
+        raise click.ClickException("VERILAYS_DSN isn't a database URL Postgres can read") from None
+    try:
+        built = build_proof(dsn, action_id)
     except ProofError as e:
         raise click.ClickException(str(e))
     out = out or Path(f"proof-{built['action_id']}.json")
     out.write_text(json.dumps(built, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     click.echo(f"wrote {out}\nHead: {built['entries'][-1]['hash']}")
-    warning = default_chain_warning(os.environ["VERILAYS_DSN"], built)
+    warning = default_chain_warning(dsn, built)
     if warning:
         click.echo(warning)
 
