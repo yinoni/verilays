@@ -103,7 +103,8 @@ def seal(conn, now):
     # Found once, then sealed a batch at a time: looking again for each batch would make the first
     # pass over a long history quadratic.
     # shortcut: each pass looks for unsealed verdicts among all the final ones; mark sealed rows on
-    # the action table if that gets slow.
+    # the action table if that gets slow. A row updated without a new verdict is also compared again on
+    # every pass, so a bulk update of a large store slows each one until then.
     with conn.transaction():
         ids = [row["action_id"] for row in conn.execute(
             f"SELECT a.action_id FROM verilays_actions a WHERE {due} {order}", {"now": now})]
@@ -163,6 +164,16 @@ def latest_entry(conn, action_id):
                         " ORDER BY seq DESC LIMIT 1", (action_id,)).fetchone()
 
 
+def first_seen(conn, action_id):
+    """The content of the action's first entry that had found its record right, or None."""
+    for entry in conn.execute("SELECT content FROM verilays_chain WHERE action_id = %s ORDER BY seq", (action_id,)):
+        content = json.loads(entry["content"])
+        # ambiguous: it was found on time, then changed.
+        if content["status"] in ("verified", "verified_late", "ambiguous"):
+            return content
+    return None
+
+
 def unannounced_rechecks(conn):
     """The re-check entries the webhook hasn't taken yet, each with the content it replaced as `before`."""
     return conn.execute(
@@ -170,12 +181,6 @@ def unannounced_rechecks(conn):
         " JOIN verilays_chain old ON old.client = c.client AND old.seq = c.replaces"
         " WHERE c.kind = 'recheck' AND NOT EXISTS (SELECT 1 FROM verilays_notices n"
         " WHERE n.client = c.client AND n.seq = c.seq) ORDER BY c.written_at, c.client, c.seq").fetchall()
-
-
-def sealed_among(conn, action_ids):
-    """Which of these actions already have an entry in the chain."""
-    return {row["action_id"] for row in conn.execute(
-        "SELECT action_id FROM verilays_chain WHERE action_id = ANY(%s)", (action_ids,))}
 
 
 def _own_duplicate_of(conn, row, client):

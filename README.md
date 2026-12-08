@@ -413,7 +413,7 @@ To see it by hand:
 
 #### Re-checks
 
-A sealed verdict is never rewritten. If the action's row later says something else (a newer version of Verilays checked it again, say), the worker adds a `recheck` entry that names the one it replaces, once the new verdict is final. `verilays verify` shows both, and the webhook hears about it once:
+A sealed verdict is never rewritten. Upgrading checks nothing again by itself. If the action's row later says something else (you set it back to `pending` and a newer version checked it again, say), the worker adds a `recheck` entry that names the one it replaces, once the new verdict is final. `verilays verify` shows both, and the webhook hears about it once:
 
 ```json
 {
@@ -430,7 +430,7 @@ A sealed verdict is never rewritten. If the action's row later says something el
 }
 ```
 
-The worker looks at rows whose `updated_at` is newer than their latest entry. A new verdict that is a failure also sends the usual alert, if that action never sent one.
+The worker looks at rows whose `updated_at` is newer than their latest entry. A record that was found on time stays `verified` when checked again later, not `verified_late`. A new verdict that is a failure also sends the usual alert, if that action never sent one.
 
 To see it by hand, with the webhook from the steps above:
 

@@ -192,6 +192,16 @@ def _sealed(conn, rows):
         return set()
 
 
+def _first_seen(conn, action_id):
+    """chain.first_seen, or None when there is no chain to read."""
+    try:
+        with conn.transaction():
+            return chain.first_seen(conn, action_id)
+    except Exception as e:  # no chain table, or an entry that can't be read: checks go on
+        log.warning("couldn't read the chain: %r", e)
+        return None
+
+
 def _check_row(conn, row, now, connections, platforms=()):
     entry = verilays.registry.get(row["action_type"])
     if row["check"] is None and entry is None:
@@ -253,10 +263,17 @@ def _check_row(conn, row, now, connections, platforms=()):
             evidence = {**res.evidence, "changed_after_verify": True}
 
         if status == "verified_late":
-            # When the write was first seen, as seconds after the deadline: the row's
-            # updated_at is the same moment, but the gap is what a reader asks for.
-            evidence = {**res.evidence,
-                        "late_by_seconds": int((now - row["deadline_at"]).total_seconds())}
+            # A sealed action checked again is looked up long after its deadline: when it was first
+            # seen right is what its chain says, not now.
+            before = _first_seen(conn, row["action_id"])
+            if before and before["status"] != "verified_late":
+                status = "verified"
+            else:
+                # When the write was first seen, as seconds after the deadline: the row's
+                # updated_at is the same moment, but the gap is what a reader asks for.
+                late_by = before["evidence"]["late_by_seconds"] if before else int(
+                    (now - row["deadline_at"]).total_seconds())
+                evidence = {**res.evidence, "late_by_seconds": late_by}
 
         log.info("action %s/%s → %s (check %s, attempt %d) evidence=%s",
                  row["action_id"], row["action_type"], status, res.status, attempt,

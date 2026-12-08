@@ -169,3 +169,45 @@ def test_a_verdict_that_turns_into_a_failure_points_its_alert_at_the_new_entry(
     [alert] = [body for body in webhook.received if "event" not in body]
     assert alert["status"] == "mismatch"
     assert alert["chain_entry"] == {"seq": 2, "hash": proof_of(tmp_path, row)["entries"][1]["hash"]}
+
+
+def check_again(db):
+    """Set the action back to pending, so the worker looks it up again, long after its deadline."""
+    db.execute("UPDATE verilays_actions SET status = 'pending', updated_at = now()")
+
+
+def test_checking_a_still_correct_verdict_again_does_not_call_it_late(bookings, tmp_path):
+    [row] = book_and_seal(bookings)
+    check_again(bookings)
+
+    run_once(now=late_deadline(row))
+
+    assert only_row(bookings)["status"] == "verified"
+    assert len(proof_of(tmp_path, row)["entries"]) == 1
+
+
+def test_a_record_put_right_again_was_still_seen_on_time(bookings, tmp_path):
+    [row] = book_and_seal(bookings)
+    bookings.execute("UPDATE bookings SET room = room + 1")
+    check_again(bookings)
+    run_once(now=late_deadline(row))
+    bookings.execute("UPDATE bookings SET room = room - 1")
+    check_again(bookings)
+
+    run_once(now=late_deadline(row) + SECOND)
+
+    assert [c["status"] for c in contents(proof_of(tmp_path, row))] == ["verified", "mismatch", "verified"]
+
+
+def test_checking_a_late_verdict_again_keeps_how_late_it_was_first_seen(bookings, tmp_path):
+    book_tool(writes=False)(room=4, start_time="10:00")  # says {"id": 999}, writes nothing yet
+    row = only_row(bookings)
+    run_once(now=row["deadline_at"])
+    bookings.execute("INSERT INTO bookings (id, room, start_time) VALUES (999, 4, '10:00')")
+    run_once(now=row["deadline_at"] + 5 * SECOND)
+    check_again(bookings)
+
+    run_once(now=late_deadline(row) + 3600 * SECOND)
+
+    assert only_row(bookings)["evidence"]["late_by_seconds"] == 5
+    assert len(proof_of(tmp_path, row)["entries"]) == 1
