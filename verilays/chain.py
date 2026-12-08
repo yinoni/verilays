@@ -330,7 +330,7 @@ def _covering(proof, head):
             return index
     if head == proof["previous_hash"]:
         raise ProofError("the head you gave is from before this verdict was sealed, so it doesn't cover it")
-    raise ProofError("the head you gave isn't in this proof: the chain was rebuilt, or the head is another chain's")
+    raise ProofError("the head you gave isn't in this proof: the file was cut short, the chain was rebuilt, or the head is another chain's")
 
 
 def _shown(value):
@@ -365,7 +365,7 @@ def _when(timestamp):
 def _report(proof, contents, covering):
     count = "1 entry" if len(contents) == 1 else (
         f"{len(contents)} entries, {contents[0]['seq']} to {contents[-1]['seq']}")
-    lines = [f"Intact: {count}, nothing changed, missing or out of order.", ""]
+    lines = [f"Intact: {count}, none changed, removed from between them or moved.", ""]
     for index, content in enumerate(contents):
         if content["action_id"] != proof["action_id"]:
             continue
@@ -387,10 +387,13 @@ def _report(proof, contents, covering):
         lines.append("")
     lines.append(f"Head: {proof['entries'][-1]['hash']}")
     if covering is None:
-        lines.append("This shows the file agrees with itself. To rule out a chain that was rebuilt, run it again"
-                     " with --head and a fingerprint you received earlier.")
+        lines.append(f"This shows the file agrees with itself, not that it is complete: entries after entry"
+                     f" {contents[-1]['seq']} could have been left off, or the chain rebuilt. To rule that out, run"
+                     " it again with --head and the newest fingerprint you received.")
     else:
         covered = contents[covering]
         lines.append(f"This verdict is sealed under the head you gave (entry {covered['seq']},"
                      f" a verdict final {_when(covered['final_at'])}).")
+        lines.append(f"Nothing up to entry {covered['seq']} was left off; only a newer fingerprint can show that"
+                     " for later entries.")
     return "\n".join(lines)
