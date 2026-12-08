@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS verilays_trust (
 )
 """
 
-# One row per sealed verdict (see chain.py). Rows are only ever added. client is '' for the default chain.
+# One row per sealed verdict or re-check (see chain.py). Rows are only ever added. client is '' for the default chain.
 CREATE_CHAIN_TABLE = """
 CREATE TABLE IF NOT EXISTS verilays_chain (
     client text NOT NULL DEFAULT '',
@@ -95,6 +95,24 @@ CREATE TABLE IF NOT EXISTS verilays_chain (
 # An action's verdict is sealed once.
 CREATE_CHAIN_INDEX = """
 CREATE UNIQUE INDEX IF NOT EXISTS verilays_chain_verdict ON verilays_chain (action_id) WHERE kind = 'verdict'
+"""
+
+# One action's entries, and the re-checks to announce.
+CREATE_CHAIN_ACTION_INDEX = """
+CREATE INDEX IF NOT EXISTS verilays_chain_action ON verilays_chain (action_id, seq)
+"""
+CREATE_CHAIN_RECHECK_INDEX = """
+CREATE INDEX IF NOT EXISTS verilays_chain_recheck ON verilays_chain (client, seq) WHERE kind = 'recheck'
+"""
+
+# The re-check entries the webhook has taken, so each is announced once. The chain itself is never updated.
+CREATE_NOTICES_TABLE = """
+CREATE TABLE IF NOT EXISTS verilays_notices (
+    client text NOT NULL,
+    seq bigint NOT NULL,
+    sent_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (client, seq)
+)
 """
 
 # Each chain's head as the webhook was last told ('' is the default chain). sent_at is NULL until one is sent.
@@ -166,6 +184,11 @@ def upgrade(conn, lock_timeout="2s"):
         if cursor.execute("SELECT to_regclass('verilays_chain')").fetchone()[0] is None:
             cursor.execute(CREATE_CHAIN_TABLE)
             cursor.execute(CREATE_CHAIN_INDEX)
+            cursor.execute(CREATE_CHAIN_ACTION_INDEX)
+            cursor.execute(CREATE_CHAIN_RECHECK_INDEX)
+    with conn.transaction(), conn.cursor(row_factory=tuple_row) as cursor:
+        if cursor.execute("SELECT to_regclass('verilays_notices')").fetchone()[0] is None:
+            cursor.execute(CREATE_NOTICES_TABLE)
     with conn.transaction(), conn.cursor(row_factory=tuple_row) as cursor:
         if cursor.execute("SELECT to_regclass('verilays_heads')").fetchone()[0] is None:
             cursor.execute(CREATE_HEADS_TABLE)

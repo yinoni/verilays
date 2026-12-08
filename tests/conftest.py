@@ -24,6 +24,7 @@ def db():
         conn.execute("DROP TABLE IF EXISTS verilays_trust")
         conn.execute("DROP TABLE IF EXISTS verilays_chain")
         conn.execute("DROP TABLE IF EXISTS verilays_heads")
+        conn.execute("DROP TABLE IF EXISTS verilays_notices")
         verilays.registry.clear()
         verilays.rules.clear()
         verilays.init(DSN)

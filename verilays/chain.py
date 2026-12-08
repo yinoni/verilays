@@ -3,6 +3,9 @@
 A verdict that is changed, removed or moved after it was sealed no longer adds up, and anyone with a
 proof file can check that with verify(), which needs no database, network or settings.
 
+A sealed verdict is never rewritten. When the action's row says something else afterwards, a "recheck"
+entry is added that names the entry it replaces.
+
 Each client (see verilays.client) has a chain of its own, numbered from 1, so a proof for one client
 holds nothing about another. Actions with no client share the default chain.
 
@@ -31,6 +34,9 @@ KINDS = ("verdict", "recheck")
 START = "0" * 64
 
 BATCH_SIZE = 100
+
+# What a re-check compares: the fields of a verdict that a later check could come to differently.
+COMPARED = ("tool", "system", "status", "evidence", "checker_version", "duplicate_of")
 
 # When the verdict became final, written like FINAL for the action table aliased as a.
 FINAL_AT = ("CASE WHEN a.status = 'verified' THEN a.deadline_at"
@@ -65,11 +71,11 @@ def _final_at(row):
     return final.isoformat()
 
 
-def _verdict(row, seq, previous, duplicate_of):
-    """What the hash covers for the action's verdict."""
+def _content(row, client, seq, previous, duplicate_of, replaces=None):
+    """What the hash covers: the action's verdict, or with replaces, a later check of it."""
     return {
-        "kind": "verdict",
-        "client": row.get("client"),
+        "kind": "verdict" if replaces is None else "recheck",
+        "client": client or None,
         "seq": seq,
         "action_id": str(row["action_id"]),
         "tool": row["action_type"],
@@ -78,62 +84,106 @@ def _verdict(row, seq, previous, duplicate_of):
         "evidence": row["evidence"],
         "checker_version": row["checker_version"],
         "duplicate_of": str(duplicate_of) if duplicate_of else None,
-        "final_at": _final_at(row),
-        "replaces": None,
+        # A re-check's verdict is the one its row last got.
+        "final_at": _final_at(row) if replaces is None else
+                    row["updated_at"].astimezone(datetime.timezone.utc).isoformat(),
+        "replaces": replaces,
         "prev_hash": previous,
     }
 
 
 def seal(conn, now):
-    """Append every verdict that is final by `now` and not in its chain yet, oldest first,
-    in batches of BATCH_SIZE, one transaction per batch. conn returns dict rows."""
-    unsealed = (f"{FINAL_BY.format(now='%(now)s')} AND NOT EXISTS (SELECT 1 FROM verilays_chain c"
-                " WHERE c.action_id = a.action_id AND c.kind = 'verdict')")
+    """Append what is final by `now` and not in its chain yet, oldest first, in batches of BATCH_SIZE,
+    one transaction per batch: each new verdict, and each sealed verdict that has changed since.
+    conn returns dict rows."""
+    # Not sealed, or updated since its newest entry was written.
+    due = (f"{FINAL_BY.format(now='%(now)s')} AND NOT EXISTS (SELECT 1 FROM verilays_chain c"
+           " WHERE c.action_id = a.action_id AND c.written_at >= a.updated_at)")
     order = f"ORDER BY {FINAL_AT}, a.action_id"
     # Found once, then sealed a batch at a time: looking again for each batch would make the first
     # pass over a long history quadratic.
     # shortcut: each pass looks for unsealed verdicts among all the final ones; mark sealed rows on
-    # the action table if that gets slow.
+    # the action table if that gets slow. A row updated without a new verdict is also compared again on
+    # every pass, so a bulk update of a large store slows each one until then.
     with conn.transaction():
         ids = [row["action_id"] for row in conn.execute(
-            f"SELECT a.action_id FROM verilays_actions a WHERE {unsealed} {order}", {"now": now})]
+            f"SELECT a.action_id FROM verilays_actions a WHERE {due} {order}", {"now": now})]
     for start in range(0, len(ids), BATCH_SIZE):
         with conn.transaction():
             # A row another worker is checking is locked: skipped, and sealed on a later pass.
             rows = conn.execute(
-                f"SELECT a.* FROM verilays_actions a WHERE a.action_id = ANY(%(ids)s) AND {unsealed} {order}"
+                f"SELECT a.* FROM verilays_actions a WHERE a.action_id = ANY(%(ids)s) AND {due} {order}"
                 " FOR UPDATE OF a SKIP LOCKED",
                 {"ids": ids[start:start + BATCH_SIZE], "now": now},
             ).fetchall()
+            # A sealed action stays in the chain it is in, whatever its row says its client is now.
+            sealed_in = {entry["action_id"]: entry["client"] for entry in conn.execute(
+                "SELECT action_id, client FROM verilays_chain WHERE action_id = ANY(%s) AND kind = 'verdict'",
+                ([row["action_id"] for row in rows],))}
             by_client = {}
             for row in rows:
                 # A store without the client column has one chain.
-                by_client.setdefault(row.get("client") or "", []).append(row)
+                client = sealed_in.get(row["action_id"], row.get("client") or "")
+                by_client.setdefault(client, []).append(row)
             # In name order, so two workers can't each wait for a chain the other one holds.
             for client, theirs in sorted(by_client.items()):
                 _append(conn, client, theirs)
 
 
 def _append(conn, client, rows):
-    """Add the verdicts of these rows to the client's chain, inside the caller's transaction."""
+    """Add these rows' verdicts and re-checks to the client's chain, inside the caller's transaction."""
     # Held until the transaction ends: a second worker reads the chain's end only after these are in it.
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"verilays_chain:{client}",))
     last = conn.execute(
         "SELECT seq, hash FROM verilays_chain WHERE client = %s ORDER BY seq DESC LIMIT 1", (client,)).fetchone()
     seq, previous = (last["seq"], last["hash"]) if last else (0, START)
     for row in rows:
-        seq += 1
-        content = _as_text(_verdict(row, seq, previous, _own_duplicate_of(conn, row)))
-        entry_hash = digest(content)
+        # Read under the lock, so a second worker's entry for this action is seen.
+        sealed = latest_entry(conn, row["action_id"])
+        if sealed and (sealed["client"] != client or row["updated_at"] <= sealed["written_at"]):
+            continue
+        content = _content(row, client, seq + 1, previous, _own_duplicate_of(conn, row, client),
+                           replaces=sealed["seq"] if sealed else None)
+        text = _as_text(content)
+        if sealed:
+            before, after = json.loads(sealed["content"]), json.loads(text)
+            if all(before[field] == after[field] for field in COMPARED):
+                continue
+        seq, entry_hash = seq + 1, digest(text)
         conn.execute(
-            "INSERT INTO verilays_chain (client, seq, kind, action_id, content, prev_hash, hash)"
-            " VALUES (%s, %s, 'verdict', %s, %s, %s, %s)",
-            (client, seq, row["action_id"], content, previous, entry_hash),
+            "INSERT INTO verilays_chain (client, seq, kind, action_id, replaces, content, prev_hash, hash)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (client, seq, content["kind"], row["action_id"], content["replaces"], text, previous, entry_hash),
         )
         previous = entry_hash
 
 
-def _own_duplicate_of(conn, row):
+def latest_entry(conn, action_id):
+    """The action's newest entry, or None when it isn't sealed."""
+    return conn.execute("SELECT client, seq, hash, content, written_at FROM verilays_chain WHERE action_id = %s"
+                        " ORDER BY seq DESC LIMIT 1", (action_id,)).fetchone()
+
+
+def first_seen(conn, action_id):
+    """The content of the action's first entry that had found its record right, or None."""
+    for entry in conn.execute("SELECT content FROM verilays_chain WHERE action_id = %s ORDER BY seq", (action_id,)):
+        content = json.loads(entry["content"])
+        # ambiguous: it was found on time, then changed.
+        if content["status"] in ("verified", "verified_late", "ambiguous"):
+            return content
+    return None
+
+
+def unannounced_rechecks(conn):
+    """The re-check entries the webhook hasn't taken yet, each with the content it replaced as `before`."""
+    return conn.execute(
+        "SELECT c.client, c.seq, c.hash, c.content, old.content AS before FROM verilays_chain c"
+        " JOIN verilays_chain old ON old.client = c.client AND old.seq = c.replaces"
+        " WHERE c.kind = 'recheck' AND NOT EXISTS (SELECT 1 FROM verilays_notices n"
+        " WHERE n.client = c.client AND n.seq = c.seq) ORDER BY c.written_at, c.client, c.seq").fetchall()
+
+
+def _own_duplicate_of(conn, row, client):
     """The row's duplicate_of, unless it is another client's action: a worker from before clients matched
     duplicates across them, and that id doesn't belong in this client's chain."""
     duplicate_of = row["duplicate_of"]
@@ -141,7 +191,7 @@ def _own_duplicate_of(conn, row):
         return duplicate_of
     anothers = conn.execute(
         "SELECT 1 FROM verilays_actions WHERE action_id = %s AND client IS DISTINCT FROM %s",
-        (duplicate_of, row["client"])).fetchone()
+        (duplicate_of, client or None)).fetchone()
     return None if anothers else duplicate_of
 
 
@@ -160,12 +210,6 @@ def sealed_among(conn, action_ids):
     """Which of these actions already have an entry in the chain."""
     return {row["action_id"] for row in conn.execute(
         "SELECT action_id FROM verilays_chain WHERE action_id = ANY(%s)", (action_ids,))}
-
-
-def verdict_entry(conn, action_id):
-    """Where the action's verdict is in its chain, as {"seq", "hash"}, or None when it isn't sealed."""
-    return conn.execute("SELECT seq, hash FROM verilays_chain WHERE action_id = %s AND kind = 'verdict'",
-                        (action_id,)).fetchone()
 
 
 def heads(conn):

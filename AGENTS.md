@@ -23,7 +23,7 @@ Put the Verilays decorator directly on the function, under any framework decorat
 
 What each status means: see "Statuses" in the README.
 
-`verilays report` and the MCP server's `summary` also say whether each tool can be relied on. Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet. A question to try over MCP: "Ask Verilays which of my agent's tools I can rely on, and why not the others." The rule and its settings are in the README, under "Trust per tool". With `VERILAYS_WEBHOOK_URL` set, the worker also sends a `trust_changed` message when a tool's state changes, and a `chain_head` message with each client's latest sealed fingerprint.
+`verilays report` and the MCP server's `summary` also say whether each tool can be relied on. Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet. A question to try over MCP: "Ask Verilays which of my agent's tools I can rely on, and why not the others." The rule and its settings are in the README, under "Trust per tool". With `VERILAYS_WEBHOOK_URL` set, the worker also sends a `trust_changed` message when a tool's state changes, a `recheck` message when a sealed verdict changes, and a `chain_head` message with each client's latest sealed fingerprint.
 
 ## Working on Verilays itself
 
@@ -41,6 +41,7 @@ Where things live:
 - `verilays/systems/`: one file per checked system. `systems/postgres.py` has `PostgresCheck`, what the decorator saves; `pg_row_matches`, the lookup; and `verify_from_saved`, which opens the connection from `VERILAYS_POSTGRES` (or `VERILAYS_POSTGRES_<DB>`). `SYSTEMS` in `systems/__init__.py` maps a system name to its `verify_from_saved`.
 - `verilays/worker.py`: the check loop.
 - `verilays/store.py`: the action store table. `verilays/report.py`: `verilays report`.
+- `verilays/chain.py`: the sealed hash chain of final verdicts, `verilays proof` and `verilays verify`. Its entry format is a public contract.
 - `verilays/otel.py`: the `verilays.check` span sent for each final verdict, and the exporter chosen from env vars. `verilays/platforms.py`: the Langfuse score.
 - `docs/features/v0-sdk/design.md`: the design, including statuses and deadlines.
 

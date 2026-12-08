@@ -196,7 +196,7 @@ It's sent once, when the status is final: `verified` after its deadline, `missin
 
 ### Alerts to a webhook
 
-Give the worker a URL in `.env`, and it POSTs each failure there as JSON, each change in a tool's [trust](#trust-per-tool), and each chain's latest [fingerprint](#sealed-verdicts):
+Give the worker a URL in `.env`, and it POSTs each failure there as JSON, each change in a tool's [trust](#trust-per-tool), each [re-check](#re-checks) of a sealed verdict, and each chain's latest [fingerprint](#sealed-verdicts):
 
 ```
 VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
@@ -204,7 +204,7 @@ VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
 
 It sends `missing`, `mismatch`, `ambiguous` and `expired`, once each, only when the status is final. A `missing` or `mismatch` is sent when its late window ends (twice the deadline), since a later check could still find the write and make it `verified_late`. So with a 1 hour deadline, a mismatch alert arrives up to 2 hours after the tool ran.
 
-The body's `text` explains what happened in plain sentences, so a Slack incoming webhook shows it as the message. The other fields are for code: `action_id`, `tool_name`, `status`, `checker_version`, `evidence`, `error`, the saved `params` and `result`, `run_id` and `span_id` (`null` when the tool ran outside a trace), `client` (`null` for a call with none) and `chain_entry` (the verdict's `seq` and `hash` in its [chain](#sealed-verdicts), `null` if it couldn't be sealed). If the webhook is down, the worker logs a warning and tries again on its next pass. A redirect counts as not delivered, so give the final URL. An alert can arrive twice, so use `action_id` to skip one you've already seen.
+The body's `text` explains what happened in plain sentences, so a Slack incoming webhook shows it as the message. The other fields are for code: `action_id`, `tool_name`, `status`, `checker_version`, `evidence`, `error`, the saved `params` and `result`, `run_id` and `span_id` (`null` when the tool ran outside a trace), `client` (`null` for a call with none) and `chain_entry` (the `seq` and `hash` of the action's newest entry in its [chain](#sealed-verdicts), `null` if it couldn't be sealed). If the webhook is down, the worker logs a warning and tries again on its next pass. A redirect counts as not delivered, so give the final URL. An alert can arrive twice, so use `action_id` to skip one you've already seen.
 
 **When a tool's trust changes**, the worker sends a second kind of message, one with an `event` field:
 
@@ -410,6 +410,33 @@ To see it by hand:
 2. Make a refund for each of two clients, as above. When their deadlines pass, one head per client arrives.
 3. `verilays proof <action_id> --out proof.json` for one of them.
 4. `verilays verify proof.json --head <the fingerprint from its message>` reads `This verdict is sealed under the head you gave`.
+
+#### Re-checks
+
+A sealed verdict is never rewritten. Upgrading checks nothing again by itself. If the action's row later says something else (you set it back to `pending` and a newer version checked it again, say), the worker adds a `recheck` entry that names the one it replaces, once the new verdict is final. `verilays verify` shows both, and the webhook hears about it once:
+
+```json
+{
+  "event": "recheck",
+  "text": "book_appointment action 6b909e47 for clinic-a was re-checked by verilays 0.1.0: was verified, now mismatch.",
+  "client": "clinic-a",
+  "action_id": "6b909e47-...",
+  "tool_name": "book_appointment",
+  "previous_status": "verified",
+  "status": "mismatch",
+  "previous_checker_version": "0.0.8",
+  "checker_version": "0.1.0",
+  "chain_entry": {"seq": 43, "hash": "b7a0...e215"}
+}
+```
+
+The worker looks at rows whose `updated_at` is newer than their latest entry. A record that was found on time stays `verified` when checked again later, not `verified_late`. A new verdict that is a failure also sends the usual alert, if that action never sent one.
+
+To see it by hand, with the webhook from the steps above:
+
+1. Take a verdict that is already sealed and change it, as a newer version would: `UPDATE verilays_actions SET status = 'mismatch', checker_version = '9.9.9', updated_at = now() WHERE action_id = '<action_id>';`
+2. Run the worker. Once twice the action's deadline has passed since the call, the re-check notice arrives.
+3. `verilays proof <action_id> --out proof.json`, then `verilays verify proof.json`: the original verdict, then `Checked again (entry …)`.
 
 ## How it works
 
