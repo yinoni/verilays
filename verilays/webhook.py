@@ -132,11 +132,22 @@ def send_trust(url, tool_name, previous, record):
     _post(url, trust_payload(tool_name, previous, record))
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib follows a 301, 302 or 303 with a GET that drops the message, so a login page answering 200
+    would count as sent. Not following leaves the redirect an HTTPError, and the message unsent."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirects)
+
+
 def _post(url, message):
     # uuids and timestamps are sent as their str().
     body = json.dumps(message, default=str).encode()
     request = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
-    # urlopen raises HTTPError on a non-2xx answer.
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS):
+    # open raises HTTPError on a non-2xx answer.
+    with _opener.open(request, timeout=TIMEOUT_SECONDS):
         pass

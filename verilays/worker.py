@@ -2,6 +2,7 @@ import datetime
 import json
 import logging
 import os
+import urllib.error
 import uuid
 
 import psycopg
@@ -314,8 +315,9 @@ def _notify_heads(conn, url, now):
     """Send each chain's head: HEAD_AFTER_MOVING after its last one when the chain moved, and
     HEAD_WHEN_QUIET after it when it didn't, so silence means something broke.
 
-    A head is noted only once the webhook took it, so a refused one is tried next pass. Stops at the
-    first failed send, so a down webhook costs one timeout per pass here.
+    A head is noted only once the webhook took it, so a refused one is tried next pass. A webhook that
+    answers with an error for one chain still gets the others; when it can't be reached at all, this
+    stops, so a down webhook costs one timeout per pass here.
     """
     with conn.transaction():
         heads = chain.heads(conn)
@@ -336,7 +338,11 @@ def _notify_heads(conn, url, now):
                 final_at = json.loads(head["content"])["final_at"]
                 webhook.send_head(url, client or None, head["seq"], head["hash"], final_at)
             except Exception as e:
-                log.warning("chain head not sent to the webhook, retrying next pass: %r", e)
+                log.warning("head of %s not sent to the webhook, retrying next pass: %r",
+                            client or "the default chain", e)
+                answered = isinstance(e, urllib.error.HTTPError) or not isinstance(e, OSError)
+                if answered:
+                    continue
                 return
             conn.execute("UPDATE verilays_heads SET seq = %s, hash = %s, sent_at = %s WHERE client = %s",
                          (head["seq"], head["hash"], now, client))

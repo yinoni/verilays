@@ -170,10 +170,14 @@ def verdict_entry(conn, action_id):
 
 def heads(conn):
     """Each chain's newest entry, as rows of client ('' for the default chain), seq, hash and content."""
-    # shortcut: reads every entry's key to find the newest of each chain; keep the head per client in a
-    # table of its own if that gets slow.
-    return conn.execute("SELECT DISTINCT ON (client) client, seq, hash, content FROM verilays_chain"
-                        " ORDER BY client, seq DESC").fetchall()
+    # Steps from one chain to the next along the primary key, so a long history costs no more than a short
+    # one: DISTINCT ON would read and sort every entry on every worker pass.
+    newest = "SELECT client, seq FROM verilays_chain {where} ORDER BY client DESC, seq DESC LIMIT 1"
+    return conn.execute(
+        f"WITH RECURSIVE head AS (({newest.format(where='')}) UNION ALL SELECT next.client, next.seq FROM head,"
+        f" LATERAL ({newest.format(where='WHERE client < head.client')}) AS next)"
+        " SELECT client, seq, c.hash, c.content FROM head JOIN verilays_chain c USING (client, seq)"
+        " ORDER BY client").fetchall()
 
 
 def _find_action(conn, given, sealed):

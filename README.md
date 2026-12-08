@@ -204,7 +204,7 @@ VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
 
 It sends `missing`, `mismatch`, `ambiguous` and `expired`, once each, only when the status is final. A `missing` or `mismatch` is sent when its late window ends (twice the deadline), since a later check could still find the write and make it `verified_late`. So with a 1 hour deadline, a mismatch alert arrives up to 2 hours after the tool ran.
 
-The body's `text` explains what happened in plain sentences, so a Slack incoming webhook shows it as the message. The other fields are for code: `action_id`, `tool_name`, `status`, `checker_version`, `evidence`, `error`, the saved `params` and `result`, `run_id` and `span_id` (`null` when the tool ran outside a trace), `client` (`null` for a call with none) and `chain_entry` (the verdict's `seq` and `hash` in its [chain](#sealed-verdicts), `null` if it couldn't be sealed). If the webhook is down, the worker logs a warning and tries again on its next pass. An alert can arrive twice, so use `action_id` to skip one you've already seen.
+The body's `text` explains what happened in plain sentences, so a Slack incoming webhook shows it as the message. The other fields are for code: `action_id`, `tool_name`, `status`, `checker_version`, `evidence`, `error`, the saved `params` and `result`, `run_id` and `span_id` (`null` when the tool ran outside a trace), `client` (`null` for a call with none) and `chain_entry` (the verdict's `seq` and `hash` in its [chain](#sealed-verdicts), `null` if it couldn't be sealed). If the webhook is down, the worker logs a warning and tries again on its next pass. A redirect counts as not delivered, so give the final URL. An alert can arrive twice, so use `action_id` to skip one you've already seen.
 
 **When a tool's trust changes**, the worker sends a second kind of message, one with an `event` field:
 
@@ -402,7 +402,7 @@ A proof is only as good as a fingerprint someone already holds. With `VERILAYS_W
 }
 ```
 
-A chain that has new verdicts sends its head at most every 5 minutes, and a quiet one once an hour, so silence means something broke. Pass each client's messages on to them (a Slack channel they can read, say) and they have something to check your proof against, which you can't take back. Without a webhook the chain is still built and nothing is sent. If the webhook is down, the head is sent on a later pass.
+A chain that has new verdicts sends its head at most every 5 minutes, and a quiet one once an hour, so silence means something broke. Forward each client its own `chain_head` messages, and they have something to check your proof against, which you can't take back. Forward only those: never give a client the channel your webhook posts to, which holds every client's names and failures. Without a webhook the chain is still built and nothing is sent. If the webhook is down, the head is sent on a later pass.
 
 To see it by hand:
 

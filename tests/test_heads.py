@@ -3,6 +3,8 @@ import datetime
 import json
 import os
 
+import pytest
+
 import verilays
 from tests.test_chain import actions, book_and_seal, contents, make_proof, verify
 from tests.test_client import book_for, seal_all
@@ -139,3 +141,36 @@ def test_a_failure_that_could_not_be_sealed_is_still_sent(bookings, webhook):  #
     assert body["client"] is None
     assert body["chain_entry"] is None
     assert actions(bookings)[0]["notified"]
+
+
+def test_one_clients_refused_head_does_not_hold_back_the_others(bookings, webhook):  # noqa: F811
+    webhook.refused_clients = [None]  # the default chain goes first
+    book_tool()(room=1, start_time="10:00")
+    book_for("clinic-a", room=2)
+    book_for("clinic-b", room=3)
+    seal_all(bookings)
+    webhook.heads.clear()
+    webhook.refused_clients = []
+
+    run_once(now=actions(bookings)[-1]["deadline_at"] + SECOND)
+
+    # The other two were taken the first time, so only the refused one is still owed.
+    assert [head["client"] for head in webhook.heads] == [None]
+
+
+@pytest.mark.parametrize("status", [301, 302, 303])
+def test_a_redirected_message_counts_as_not_sent(bookings, webhook, status):  # noqa: F811
+    webhook.answer = status
+    book_tool(writes=False)(room=1, start_time="10:00")
+    late = late_deadline(only_row(bookings))
+    run_once(now=late)
+
+    assert not only_row(bookings)["notified"]
+
+    webhook.answer = 200
+    webhook.received.clear()
+    webhook.heads.clear()
+    run_once(now=late + SECOND)
+
+    assert webhook.statuses() == ["missing"]
+    assert [head["entries"] for head in webhook.heads] == [1]
