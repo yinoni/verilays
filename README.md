@@ -351,7 +351,7 @@ verilays verify proof.json --head <a fingerprint they received earlier>
 - **When it's sealed:** `verified` once its deadline passes, `mismatch` and `missing` when the late window ends, `verified_late`, `ambiguous`, `expired` and `failed` on the next pass. Verdicts already final when you upgrade are sealed on the first pass, oldest first.
 - **The head** is the newest entry's hash (`verilays proof` prints it). Without one received earlier, a proof only shows that it agrees with itself: whoever holds the database could rebuild the whole chain. From the moment someone holds a head, anything sealed under it can't change without `--head` failing.
 - **What it doesn't prove:** that the check itself was honest. You run the worker.
-- **What a proof contains:** the verdicts sealed from the asked action onwards, with their evidence. Every action is in the one chain, so hand a proof only to someone who may see all of them.
+- **What a proof contains:** the verdicts sealed in that action's chain from the asked action onwards, with their evidence. Hand a proof only to someone who may see all of them: a client's proof to that client, and a default-chain proof to no client (see below).
 
 The chain is in the `verilays_chain` table, which Verilays only ever adds to. A verdict's evidence is copied into it, so deleting an action's row doesn't delete what was sealed about it.
 
@@ -361,6 +361,31 @@ To see it by hand on [DBOS's refunds agent](https://github.com/dbos-inc/dbos-dem
 2. `verilays verify proof.json` reads `Intact`.
 3. Edit the verdict in Postgres: `UPDATE verilays_chain SET content = replace(content, '"verified"', '"mismatch"');`
 4. `verilays proof` and `verilays verify` again: `NOT VERIFIED: entry 1 was changed after it was sealed`.
+
+#### One chain per client
+
+When one agent works for several clients, say which one each request is for:
+
+```python
+with verilays.client("clinic-a"):
+    agent.invoke(message)
+```
+
+Every action recorded inside the block belongs to that client and is sealed into that client's own chain, numbered from 1, so Clinic A's proof holds nothing about Clinic B. A duplicate is only ever of the same client's earlier call. Calls with no client share the default chain, so with one client you change nothing.
+
+- The block follows async code, and the innermost one wins.
+- It doesn't follow work you hand to a thread, a job queue or another process. Open the block there, around the code that calls the tool.
+- Don't `yield` inside the block: in a generator (a streamed response, say) the name can be lost, or reach the code reading it.
+- A name that isn't a string of 1 to 200 characters is recorded as no client, with a warning. The tool still runs. Pass `str(tenant_id)` if your ids are numbers or UUIDs.
+- An action's client is set when it's recorded, so verdicts from before you added the block stay in the default chain. A proof from that chain holds every later verdict with no client, so don't hand it to a client; `verilays proof` reminds you.
+- If the store has no `client` column yet (your app's database user doesn't own the table, and the new worker hasn't run), a call inside the block runs but isn't checked, with a warning, rather than being recorded without its client.
+
+To see one chain per client on the same agent:
+
+1. Wrap each chat in its customer's block. The demo has one chat for everyone, so in `reliable_refunds/main.py` add `customer: str` to `ChatSchema`, give each customer their own `thread_id` in `chat_workflow`, and indent its body (the `stream` call and the loop that reads it) under `with verilays.client(chat.customer):`.
+2. Make a refund as each of two customers, then run the worker until the deadline passes: `curl localhost:8000/chat -H 'content-type: application/json' -d '{"customer": "dana", "message": "Refund order 1"}'`, then the same for `yossi` with another order.
+3. `verilays proof <action_id>` for each refund.
+4. `verilays verify` each file: it names its own client, and neither file contains the other's name or order.
 
 ## How it works
 

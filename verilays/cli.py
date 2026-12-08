@@ -11,7 +11,7 @@ from pathlib import Path
 import click
 
 import verilays
-from verilays.chain import ProofError, build_proof, verify as verify_proof
+from verilays.chain import default_chain_warning, ProofError, build_proof, verify as verify_proof
 from verilays.mcp import serve
 from verilays.report import report as build_report
 from verilays.worker import retry_check_errors, run_every, run_once
@@ -104,6 +104,9 @@ def proof(action_id, out):
     out = out or Path(f"proof-{built['action_id']}.json")
     out.write_text(json.dumps(built, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     click.echo(f"wrote {out}\nHead: {built['entries'][-1]['hash']}")
+    warning = default_chain_warning(os.environ["VERILAYS_DSN"], built)
+    if warning:
+        click.echo(warning)
 
 
 @main.command()

@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS verilays_actions (
     deadline_at timestamptz NOT NULL,
     notified boolean NOT NULL DEFAULT false,
     otel_exported boolean NOT NULL DEFAULT false,
+    client text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 )
@@ -43,6 +44,11 @@ CREATE INDEX IF NOT EXISTS verilays_actions_type_created ON verilays_actions (ac
 # Stores created before checker_version existed get the column; verdicts already stored keep NULL.
 ADD_CHECKER_VERSION = """
 ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS checker_version text
+"""
+
+# The client the action was for (verilays.client); NULL when it has none.
+ADD_CLIENT = """
+ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS client text
 """
 
 # A final verdict can't change any more. verified_late, ambiguous, expired and failed are final when set.
@@ -106,6 +112,7 @@ UPGRADES = {
     "checker_version": ADD_CHECKER_VERSION,
     "otel_exported": ADD_OTEL_EXPORTED,
     "trust": ADD_TRUST,
+    "client": ADD_CLIENT,
 }
 
 PRESENT = """
@@ -152,24 +159,34 @@ def upgrade(conn, lock_timeout="2s"):
 
 
 def insert_action(dsn, action_type, system, params, result, deadline=datetime.timedelta(minutes=1),
-                  status="pending", error=None, check=None, run_id=None, span_id=None, trust=None):
-    # Named only when there is a rule, so a store without the column still records every other action.
-    column, placeholder, extra = (", trust", ", %s", (_jsonb(trust),)) if trust else ("", "", ())
+                  status="pending", error=None, check=None, run_id=None, span_id=None, trust=None, client=None):
+    # Named only when there is a value, so a store without the column still records every other action.
+    optional = {name: value for name, value in
+                (("trust", _jsonb(trust) if trust else None), ("client", client)) if value is not None}
+    columns = "".join(f", {name}" for name in optional)
+    placeholders = ", %s" * len(optional)
     # shortcut: one connection per call; add a pool if tool-call latency shows it.
     try:
         with psycopg.connect(dsn, connect_timeout=5) as conn:
             conn.execute(
                 f"""INSERT INTO verilays_actions
                    (action_type, system, params, result, status, next_check_at, deadline_at, error, "check", run_id,
-                    span_id{column})
-                   VALUES (%s, %s, %s, %s, %s, now(), now() + %s, %s, %s, %s, %s{placeholder})""",
+                    span_id{columns})
+                   VALUES (%s, %s, %s, %s, %s, now(), now() + %s, %s, %s, %s, %s{placeholders})""",
                 (action_type, system, _jsonb(params), _jsonb(result), status, deadline, error,
-                 _jsonb(check) if check else None, run_id, span_id, *extra),
+                 _jsonb(check) if check else None, run_id, span_id, *optional.values()),
             )
-    except psycopg.errors.UndefinedColumn:
+    except psycopg.errors.UndefinedColumn as e:
+        # A column couldn't be added (a role that doesn't own the table, say).
+        if client is not None and '"client"' in str(e):
+            # Never record it without its client: it would be sealed in the default chain, where a
+            # proof can show it to another client.
+            log.warning("%s runs but is not checked: the store has no client column yet. Start the worker of"
+                        " this version, or call verilays.init as the table's owner", action_type)
+            return
         if not trust:
             raise
-        # The column couldn't be added (a role that doesn't own the table, say). Checking the action
-        # matters more than saving its rule.
+        # Checking the action matters more than saving its rule.
         log.warning("%s recorded without its trust rule: the store has no trust column", action_type)
-        insert_action(dsn, action_type, system, params, result, deadline, status, error, check, run_id, span_id)
+        insert_action(dsn, action_type, system, params, result, deadline, status, error, check, run_id, span_id,
+                      client=client)
