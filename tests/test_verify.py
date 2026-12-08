@@ -218,3 +218,24 @@ def test_a_proof_from_a_newer_format_asks_for_an_upgrade(tmp_path):
 
     assert result.exit_code == 1
     assert "upgrade verilays" in result.output
+
+
+def test_a_file_cut_short_is_not_called_complete(tmp_path):
+    built = proof()
+    del built["entries"][-1]
+
+    result = verify(tmp_path, built)
+    with_head = verify(tmp_path, built, "--head", HEAD)
+
+    assert result.exit_code == 0, result.output
+    assert "nothing changed, missing" not in result.output
+    assert "entries after entry 2 could have been left off" in result.output
+    assert with_head.exit_code == 1
+    assert "cut short" in with_head.output
+
+
+def test_a_head_shows_nothing_was_cut_off_only_up_to_it(tmp_path):
+    result = CliRunner().invoke(main, ["verify", str(PROOF), "--head", HEAD])
+
+    assert "Nothing up to entry 3 was left off" in result.output
+    assert "only a newer fingerprint" in result.output
