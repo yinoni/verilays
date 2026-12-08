@@ -1,5 +1,5 @@
 """JSON POSTs to the URL in VERILAYS_WEBHOOK_URL: each final failure, each change in a tool's trust,
-each re-check of a sealed verdict, and each client's chain head. Every kind but the failure has an
+each change to a sealed verdict, and each client's chain head. Every kind but the failure has an
 `event` field.
 """
 import dataclasses
@@ -84,15 +84,20 @@ def payload(row, chain_entry=None):
 
 
 def recheck_payload(before, after, entry_hash):
-    """A sealed verdict that changed. before and after are the two entries' contents."""
+    """A sealed verdict that changed. before and after are the two entries' contents. It is called a
+    re-check only when a check made the change."""
     client, status, version = after["client"], after["status"], after["checker_version"]
     for_client = f" for {client}" if client else ""
     by = f" by verilays {version}" if version else ""
     change = (f"was {before['status']}, now {status}" if status != before["status"]
               else f"still {status}, with different details")
+    if after["kind"] == "changed":
+        event, what = "changed_without_check", "was changed with no new check by the worker"
+    else:
+        event, what = "recheck", f"was re-checked{by}"
     return {
-        "event": "recheck",
-        "text": f"{after['tool']} action {after['action_id'][:8]}{for_client} was re-checked{by}: {change}.",
+        "event": event,
+        "text": f"{after['tool']} action {after['action_id'][:8]}{for_client} {what}: {change}.",
         "client": client,
         "action_id": after["action_id"],
         "tool_name": after["tool"],

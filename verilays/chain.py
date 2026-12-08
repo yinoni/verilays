@@ -3,8 +3,9 @@
 A verdict that is changed, removed or moved after it was sealed no longer adds up, and anyone with a
 proof file can check that with verify(), which needs no database, network or settings.
 
-A sealed verdict is never rewritten. When the action's row says something else afterwards, a "recheck"
-entry is added that names the entry it replaces.
+A sealed verdict is never rewritten. When the action's row says something else afterwards, an entry is
+added that names the one it replaces: "recheck" when a check wrote the new values, "changed" when the row
+was changed by anything else.
 
 Each client (see verilays.client) has a chain of its own, numbered from 1, so a proof for one client
 holds nothing about another. Actions with no client share the default chain.
@@ -23,12 +24,13 @@ import psycopg
 from psycopg.rows import dict_row
 
 from verilays.platforms import describe
-from verilays.store import FINAL_BY
+from verilays.store import FINAL_BY, VERDICT_MARK
 
 FORMAT = 1
 
-# An action has one "verdict" entry; a "recheck" is a later check that came to something else.
-KINDS = ("verdict", "recheck")
+# An action has one "verdict" entry. A "recheck" is a later check that came to something else; "changed"
+# is a later change to its row that no check made.
+KINDS = ("verdict", "recheck", "changed")
 
 # The previous hash of a chain's first entry.
 START = "0" * 64
@@ -95,9 +97,10 @@ def _sealed_evidence(row):
 
 
 def _content(row, client, seq, previous, duplicate_of, replaces=None):
-    """What the hash covers: the action's verdict, or with replaces, a later check of it."""
+    """What the hash covers: the action's verdict, or with replaces, what its row came to say later."""
+    checked = row.get("checked_as") == row["verdict_mark"]
     return {
-        "kind": "verdict" if replaces is None else "recheck",
+        "kind": "verdict" if replaces is None else "recheck" if checked else "changed",
         "client": client or None,
         "seq": seq,
         "action_id": str(row["action_id"]),
@@ -107,7 +110,7 @@ def _content(row, client, seq, previous, duplicate_of, replaces=None):
         "evidence": _sealed_evidence(row),
         "checker_version": row["checker_version"],
         "duplicate_of": str(duplicate_of) if duplicate_of else None,
-        # A re-check's verdict is the one its row last got.
+        # A later entry's verdict is the one its row last got.
         "final_at": _final_at(row) if replaces is None else
                     row["updated_at"].astimezone(datetime.timezone.utc).isoformat(),
         "replaces": replaces,
@@ -135,7 +138,8 @@ def seal(conn, now):
         with conn.transaction():
             # A row another worker is checking is locked: skipped, and sealed on a later pass.
             rows = conn.execute(
-                f"SELECT a.* FROM verilays_actions a WHERE a.action_id = ANY(%(ids)s) AND {due} {order}"
+                f"SELECT a.*, {VERDICT_MARK} AS verdict_mark FROM verilays_actions a"
+                f" WHERE a.action_id = ANY(%(ids)s) AND {due} {order}"
                 " FOR UPDATE OF a SKIP LOCKED",
                 {"ids": ids[start:start + BATCH_SIZE], "now": now},
             ).fetchall()
@@ -154,7 +158,7 @@ def seal(conn, now):
 
 
 def _append(conn, client, rows):
-    """Add these rows' verdicts and re-checks to the client's chain, inside the caller's transaction."""
+    """Add these rows' verdicts and later changes to the client's chain, inside the caller's transaction."""
     # Held until the transaction ends: a second worker reads the chain's end only after these are in it.
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"verilays_chain:{client}",))
     last = conn.execute(
@@ -191,18 +195,19 @@ def first_seen(conn, action_id):
     """The content of the action's first entry that had found its record right, or None."""
     for entry in conn.execute("SELECT content FROM verilays_chain WHERE action_id = %s ORDER BY seq", (action_id,)):
         content = json.loads(entry["content"])
-        # ambiguous: it was found on time, then changed.
-        if content["status"] in ("verified", "verified_late", "ambiguous"):
+        # ambiguous: it was found on time, then changed. An edit no check made saw nothing.
+        if content["kind"] != "changed" and content["status"] in ("verified", "verified_late", "ambiguous"):
             return content
     return None
 
 
 def unannounced_rechecks(conn):
-    """The re-check entries the webhook hasn't taken yet, each with the content it replaced as `before`."""
+    """The entries that replaced one and the webhook hasn't taken yet, each with the content it replaced
+    as `before`."""
     return conn.execute(
         "SELECT c.client, c.seq, c.hash, c.content, old.content AS before FROM verilays_chain c"
         " JOIN verilays_chain old ON old.client = c.client AND old.seq = c.replaces"
-        " WHERE c.kind = 'recheck' AND NOT EXISTS (SELECT 1 FROM verilays_notices n"
+        " WHERE c.replaces IS NOT NULL AND NOT EXISTS (SELECT 1 FROM verilays_notices n"
         " WHERE n.client = c.client AND n.seq = c.seq) ORDER BY c.written_at, c.client, c.seq").fetchall()
 
 
@@ -394,8 +399,10 @@ def _report(proof, contents, covering):
             continue
         client = _shown(content["client"]) if content["client"] else "none (the default chain)"
         sentence, *details = _verdict_lines(content["status"], content["evidence"])
-        lines += [f"Action {_shown(content['action_id'])}" if content["kind"] == "verdict"
-                  else f"Checked again (entry {content['seq']})",
+        heading = {"verdict": f"Action {_shown(content['action_id'])}",
+                   "recheck": f"Checked again (entry {content['seq']})",
+                   "changed": f"Changed without a new check (entry {content['seq']})"}[content["kind"]]
+        lines += [heading,
                   f"  tool     {_shown(content['tool'])} ({_shown(content['system'])})",
                   f"  client   {client}",
                   f"  verdict  {sentence}"]
@@ -403,7 +410,7 @@ def _report(proof, contents, covering):
         if content["duplicate_of"]:
             lines.append(f"           A duplicate of action {_shown(content['duplicate_of'])}")
         lines.append(f"  final    {_when(content['final_at'])}")
-        if content["checker_version"]:
+        if content["checker_version"] and content["kind"] != "changed":
             lines.append(f"  checked  by verilays {_shown(content['checker_version'])}")
         if covering is not None and index > covering:
             lines.append("  NOTE     added after the head you gave, so that head doesn't vouch for this part")

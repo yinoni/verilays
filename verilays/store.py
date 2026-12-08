@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS verilays_actions (
     notified boolean NOT NULL DEFAULT false,
     otel_exported boolean NOT NULL DEFAULT false,
     client text,
+    checked_as text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 )
@@ -61,6 +62,14 @@ ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS checker_version text
 ADD_CLIENT = """
 ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS client text
 """
+
+# VERDICT_MARK of what the worker's last check of the action wrote. A row whose values no longer give it
+# was changed by something else.
+ADD_CHECKED_AS = """
+ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS checked_as text
+"""
+# Written for the action table aliased as a, and worked out by Postgres, so it reads the values as stored.
+VERDICT_MARK = "md5(jsonb_build_array(a.status, a.evidence, a.checker_version, a.duplicate_of)::text)"
 
 # A final verdict can't change any more. verified_late, ambiguous, expired and failed are final when set.
 # verified is final once the deadline passes. missing and mismatch are final once the late deadline
@@ -113,7 +122,7 @@ CREATE_CHAIN_ACTION_INDEX = """
 CREATE INDEX IF NOT EXISTS verilays_chain_action ON verilays_chain (action_id, seq)
 """
 CREATE_CHAIN_RECHECK_INDEX = """
-CREATE INDEX IF NOT EXISTS verilays_chain_recheck ON verilays_chain (client, seq) WHERE kind = 'recheck'
+CREATE INDEX IF NOT EXISTS verilays_chain_recheck ON verilays_chain (client, seq) WHERE replaces IS NOT NULL
 """
 
 # The re-check entries the webhook has taken, so each is announced once. The chain itself is never updated.
@@ -160,6 +169,7 @@ UPGRADES = {
     "otel_exported": ADD_OTEL_EXPORTED,
     "trust": ADD_TRUST,
     "client": ADD_CLIENT,
+    "checked_as": ADD_CHECKED_AS,
 }
 
 PRESENT = """
