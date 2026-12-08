@@ -162,6 +162,24 @@ def sealed_among(conn, action_ids):
         "SELECT action_id FROM verilays_chain WHERE action_id = ANY(%s)", (action_ids,))}
 
 
+def verdict_entry(conn, action_id):
+    """Where the action's verdict is in its chain, as {"seq", "hash"}, or None when it isn't sealed."""
+    return conn.execute("SELECT seq, hash FROM verilays_chain WHERE action_id = %s AND kind = 'verdict'",
+                        (action_id,)).fetchone()
+
+
+def heads(conn):
+    """Each chain's newest entry, as rows of client ('' for the default chain), seq, hash and content."""
+    # Steps from one chain to the next along the primary key, so a long history costs no more than a short
+    # one: DISTINCT ON would read and sort every entry on every worker pass.
+    newest = "SELECT client, seq FROM verilays_chain {where} ORDER BY client DESC, seq DESC LIMIT 1"
+    return conn.execute(
+        f"WITH RECURSIVE head AS (({newest.format(where='')}) UNION ALL SELECT next.client, next.seq FROM head,"
+        f" LATERAL ({newest.format(where='WHERE client < head.client')}) AS next)"
+        " SELECT client, seq, c.hash, c.content FROM head JOIN verilays_chain c USING (client, seq)"
+        " ORDER BY client").fetchall()
+
+
 def _find_action(conn, given, sealed):
     """The action whose id is `given`, or starts with it, as `verilays report` shows ids."""
     start = given.strip().lower()

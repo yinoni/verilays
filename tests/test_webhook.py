@@ -16,12 +16,19 @@ from tests.test_worker import SECOND, book_tool, in_trace, late_deadline, only_r
 
 
 class WebhookServer(http.server.ThreadingHTTPServer):
-    """A local webhook that records each JSON body it gets, and answers with `answer`."""
+    """A local webhook that records each JSON body it gets, and answers with `answer`.
+
+    Chain heads go in `heads`, everything else in `received`. `refuses` names an event, and `refused_clients` the clients, answered with an error.
+    A redirect status points to a page that answers 200 to a GET, like a login page.
+    """
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), WebhookHandler)
         self.received = []
+        self.heads = []
         self.answer = 200
+        self.refuses = None
+        self.refused_clients = []
 
     def statuses(self):
         return [body["status"] for body in self.received]
@@ -31,8 +38,18 @@ class WebhookHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers["Content-Length"])
         body = json.loads(self.rfile.read(length))
-        self.server.received.append(body)
-        self.send_response(self.server.answer)
+        event = body.get("event")
+        (self.server.heads if event == "chain_head" else self.server.received).append(body)
+        refused = (event and event == self.server.refuses) or (
+            event == "chain_head" and body["client"] in self.server.refused_clients)
+        status = 500 if refused else self.server.answer
+        self.send_response(status)
+        if status in (301, 302, 303):
+            self.send_header("Location", "/login")
+        self.end_headers()
+
+    def do_GET(self):
+        self.send_response(200)
         self.end_headers()
 
     def log_message(self, *args):

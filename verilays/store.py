@@ -97,6 +97,16 @@ CREATE_CHAIN_INDEX = """
 CREATE UNIQUE INDEX IF NOT EXISTS verilays_chain_verdict ON verilays_chain (action_id) WHERE kind = 'verdict'
 """
 
+# Each chain's head as the webhook was last told ('' is the default chain). sent_at is NULL until one is sent.
+CREATE_HEADS_TABLE = """
+CREATE TABLE IF NOT EXISTS verilays_heads (
+    client text PRIMARY KEY,
+    seq bigint,
+    hash text,
+    sent_at timestamptz
+)
+"""
+
 # Stores created before the OTLP export existed get the column; their final rows are then exported once.
 ADD_OTEL_EXPORTED = """
 ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS otel_exported boolean NOT NULL DEFAULT false
@@ -156,6 +166,9 @@ def upgrade(conn, lock_timeout="2s"):
         if cursor.execute("SELECT to_regclass('verilays_chain')").fetchone()[0] is None:
             cursor.execute(CREATE_CHAIN_TABLE)
             cursor.execute(CREATE_CHAIN_INDEX)
+    with conn.transaction(), conn.cursor(row_factory=tuple_row) as cursor:
+        if cursor.execute("SELECT to_regclass('verilays_heads')").fetchone()[0] is None:
+            cursor.execute(CREATE_HEADS_TABLE)
 
 
 def insert_action(dsn, action_type, system, params, result, deadline=datetime.timedelta(minutes=1),

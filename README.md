@@ -196,7 +196,7 @@ It's sent once, when the status is final: `verified` after its deadline, `missin
 
 ### Alerts to a webhook
 
-Give the worker a URL in `.env`, and it POSTs each failure there as JSON, and each change in a tool's [trust](#trust-per-tool):
+Give the worker a URL in `.env`, and it POSTs each failure there as JSON, each change in a tool's [trust](#trust-per-tool), and each chain's latest [fingerprint](#sealed-verdicts):
 
 ```
 VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
@@ -204,9 +204,9 @@ VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
 
 It sends `missing`, `mismatch`, `ambiguous` and `expired`, once each, only when the status is final. A `missing` or `mismatch` is sent when its late window ends (twice the deadline), since a later check could still find the write and make it `verified_late`. So with a 1 hour deadline, a mismatch alert arrives up to 2 hours after the tool ran.
 
-The body's `text` explains what happened in plain sentences, so a Slack incoming webhook shows it as the message. The other fields are for code: `action_id`, `tool_name`, `status`, `checker_version`, `evidence`, `error`, the saved `params` and `result`, and `run_id` and `span_id` (`null` when the tool ran outside a trace). If the webhook is down, the worker logs a warning and tries again on its next pass. An alert can arrive twice, so use `action_id` to skip one you've already seen.
+The body's `text` explains what happened in plain sentences, so a Slack incoming webhook shows it as the message. The other fields are for code: `action_id`, `tool_name`, `status`, `checker_version`, `evidence`, `error`, the saved `params` and `result`, `run_id` and `span_id` (`null` when the tool ran outside a trace), `client` (`null` for a call with none) and `chain_entry` (the verdict's `seq` and `hash` in its [chain](#sealed-verdicts), `null` if it couldn't be sealed). If the webhook is down, the worker logs a warning and tries again on its next pass. A redirect counts as not delivered, so give the final URL. An alert can arrive twice, so use `action_id` to skip one you've already seen.
 
-**When a tool's trust changes**, the worker sends a second kind of message, the one with an `event` field:
+**When a tool's trust changes**, the worker sends a second kind of message, one with an `event` field:
 
 ```json
 {
@@ -349,7 +349,7 @@ verilays verify proof.json --head <a fingerprint they received earlier>
 
 - **What the hash covers:** the action id, tool, system, status, evidence, checker version, duplicate, when it became final, its place in the chain and the previous hash. Each entry's content is a JSON text, and the hash is the SHA-256 of exactly that text in UTF-8; the proof file carries the text as it is.
 - **When it's sealed:** `verified` once its deadline passes, `mismatch` and `missing` when the late window ends, `verified_late`, `ambiguous`, `expired` and `failed` on the next pass. Verdicts already final when you upgrade are sealed on the first pass, oldest first.
-- **The head** is the newest entry's hash (`verilays proof` prints it). Without one received earlier, a proof only shows that it agrees with itself: whoever holds the database could rebuild the whole chain. From the moment someone holds a head, anything sealed under it can't change without `--head` failing.
+- **The head** is the newest entry's hash (`verilays proof` prints it, and the worker [sends it to your webhook](#heads-through-the-webhook)). Without one received earlier, a proof only shows that it agrees with itself: whoever holds the database could rebuild the whole chain. From the moment someone holds a head, anything sealed under it can't change without `--head` failing.
 - **What it doesn't prove:** that the check itself was honest. You run the worker.
 - **What a proof contains:** the verdicts sealed in that action's chain from the asked action onwards, with their evidence. Hand a proof only to someone who may see all of them: a client's proof to that client, and a default-chain proof to no client (see below).
 
@@ -386,6 +386,30 @@ To see one chain per client on the same agent:
 2. Make a refund as each of two customers, then run the worker until the deadline passes: `curl localhost:8000/chat -H 'content-type: application/json' -d '{"customer": "dana", "message": "Refund order 1"}'`, then the same for `yossi` with another order.
 3. `verilays proof <action_id>` for each refund.
 4. `verilays verify` each file: it names its own client, and neither file contains the other's name or order.
+
+#### Heads through the webhook
+
+A proof is only as good as a fingerprint someone already holds. With `VERILAYS_WEBHOOK_URL` set, the worker sends each chain's head there, one message per client:
+
+```json
+{
+  "event": "chain_head",
+  "text": "clinic-a: 42 checks sealed. Latest fingerprint 9c1e...64 characters...a3f9, 7 Dec 14:05 UTC.",
+  "client": "clinic-a",
+  "head": "9c1e...a3f9",
+  "entries": 42,
+  "final_at": "2026-12-07T14:05:00+00:00"
+}
+```
+
+A chain that has new verdicts sends its head at most every 5 minutes, and a quiet one once an hour, so silence means something broke. Forward each client its own `chain_head` messages, and they have something to check your proof against, which you can't take back. Forward only those: never give a client the channel your webhook posts to, which holds every client's names and failures. Without a webhook the chain is still built and nothing is sent. If the webhook is down, the head is sent on a later pass.
+
+To see it by hand:
+
+1. Point `VERILAYS_WEBHOOK_URL` at a Slack incoming webhook (or run `uv run python tests/webhook_receiver.py` and use `http://127.0.0.1:8765/`), and start the worker.
+2. Make a refund for each of two clients, as above. When their deadlines pass, one head per client arrives.
+3. `verilays proof <action_id> --out proof.json` for one of them.
+4. `verilays verify proof.json --head <the fingerprint from its message>` reads `This verdict is sealed under the head you gave`.
 
 ## How it works
 

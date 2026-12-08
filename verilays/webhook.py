@@ -1,5 +1,8 @@
-"""JSON POSTs to the URL in VERILAYS_WEBHOOK_URL: each final failure, and each change in a tool's trust."""
+"""JSON POSTs to the URL in VERILAYS_WEBHOOK_URL: each final failure, each change in a tool's trust, and
+each client's chain head. Every kind but the failure has an `event` field.
+"""
 import dataclasses
+import datetime
 import json
 import urllib.request
 
@@ -53,9 +56,10 @@ def explain(row):
     return "\n".join(lines)
 
 
-def payload(row):
+def payload(row, chain_entry=None):
     """text explains the failure for a person (Slack shows it as the message);
-    the other fields are for code. run_id and span_id are null outside a trace."""
+    the other fields are for code. run_id and span_id are null outside a trace.
+    client is null for a call with none; chain_entry is {"seq", "hash"}, or null when it isn't sealed."""
     return {
         "text": explain(row),
         "action_id": row["action_id"],
@@ -73,6 +77,23 @@ def payload(row):
         "attempts": row["attempts"],
         "created_at": row["created_at"],
         "deadline_at": row["deadline_at"],
+        "client": row.get("client"),
+        "chain_entry": chain_entry,
+    }
+
+
+def head_payload(client, seq, head, final_at):
+    """A chain's head: seq entries sealed, the newest with hash `head` and final at `final_at`."""
+    when = datetime.datetime.fromisoformat(final_at).astimezone(datetime.timezone.utc)
+    checks = "1 check" if seq == 1 else f"{seq} checks"
+    return {
+        "event": "chain_head",
+        "text": f"{client or 'Calls with no client'}: {checks} sealed. Latest fingerprint {head},"
+                f" {when.day} {when:%b %H:%M} UTC.",
+        "client": client,
+        "head": head,
+        "entries": seq,
+        "final_at": final_at,
     }
 
 
@@ -96,9 +117,14 @@ def trust_payload(tool_name, previous, record):
     }
 
 
-def send(url, row):
+def send(url, row, chain_entry):
     """POST the row's failure to url. Raises if the webhook doesn't answer with a 2xx in time."""
-    _post(url, payload(row))
+    _post(url, payload(row, chain_entry))
+
+
+def send_head(url, client, seq, head, final_at):
+    """POST a chain's head to url. Raises like send."""
+    _post(url, head_payload(client, seq, head, final_at))
 
 
 def send_trust(url, tool_name, previous, record):
@@ -106,11 +132,22 @@ def send_trust(url, tool_name, previous, record):
     _post(url, trust_payload(tool_name, previous, record))
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib follows a 301, 302 or 303 with a GET that drops the message, so a login page answering 200
+    would count as sent. Not following leaves the redirect an HTTPError, and the message unsent."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirects)
+
+
 def _post(url, message):
     # uuids and timestamps are sent as their str().
     body = json.dumps(message, default=str).encode()
     request = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
-    # urlopen raises HTTPError on a non-2xx answer.
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS):
+    # open raises HTTPError on a non-2xx answer.
+    with _opener.open(request, timeout=TIMEOUT_SECONDS):
         pass
