@@ -425,9 +425,9 @@ def _next_status(old_status, checked_status, past_deadline):
 
 
 def _find_earlier_duplicate(conn, row):
-    """The id of an earlier, not failed, call of the same tool with the same fields_to_compare values
-    within its duplicate_window, or None. Only row checks (action.postgres, action.mysql) have
-    fields_to_compare.
+    """The id of an earlier, not failed, call of the same tool for the same client with the same
+    fields_to_compare values within its duplicate_window, or None. Only row checks (action.postgres,
+    action.mysql) have fields_to_compare.
     """
     if row["system"] not in _ROW_CHECKS or not row["check"]:
         return None
@@ -438,13 +438,16 @@ def _find_earlier_duplicate(conn, row):
     # add a separate list of identity fields if that bites.
     same_values = {argument: row["params"][argument] for argument in check.fields_to_compare.values()}
     window = verilays.parse_duration(check.duplicate_window)
+    # Never another client's call: its id would be sealed with this verdict. A store without the column
+    # has no clients.
+    same_client, client = (" AND client IS NOT DISTINCT FROM %s", (row["client"],)) if "client" in row else ("", ())
     earlier = conn.execute(
         "SELECT action_id FROM verilays_actions"
         " WHERE action_type = %s AND params @> %s AND status <> 'failed'"
-        " AND (created_at, action_id) < (%s, %s) AND created_at >= %s"
+        f" AND (created_at, action_id) < (%s, %s) AND created_at >= %s{same_client}"
         " ORDER BY created_at, action_id LIMIT 1",
         (row["action_type"], _jsonb(same_values), row["created_at"], row["action_id"],
-         row["created_at"] - window),
+         row["created_at"] - window, *client),
     ).fetchone()
     return earlier["action_id"] if earlier else None
 

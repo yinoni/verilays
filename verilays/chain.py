@@ -3,6 +3,9 @@
 A verdict that is changed, removed or moved after it was sealed no longer adds up, and anyone with a
 proof file can check that with verify(), which needs no database, network or settings.
 
+Each client (see verilays.client) has a chain of its own, numbered from 1, so a proof for one client
+holds nothing about another. Actions with no client share the default chain.
+
 An entry's content is a JSON text, and its hash is the SHA-256 of exactly that text. The proof file
 carries the text as it is, so checking a hash never depends on writing the JSON the same way again.
 This, and the fields in the content, are a public contract: proofs handed out earlier must keep
@@ -67,7 +70,7 @@ def _verdict(row, seq, previous):
     duplicate_of = row["duplicate_of"]
     return {
         "kind": "verdict",
-        "client": None,
+        "client": row.get("client"),
         "seq": seq,
         "action_id": str(row["action_id"]),
         "tool": row["action_type"],
@@ -83,7 +86,7 @@ def _verdict(row, seq, previous):
 
 
 def seal(conn, now):
-    """Append every verdict that is final by `now` and not in the chain yet, oldest first,
+    """Append every verdict that is final by `now` and not in its chain yet, oldest first,
     in batches of BATCH_SIZE, one transaction per batch. conn returns dict rows."""
     unsealed = (f"{FINAL_BY.format(now='%(now)s')} AND NOT EXISTS (SELECT 1 FROM verilays_chain c"
                 " WHERE c.action_id = a.action_id AND c.kind = 'verdict')")
@@ -103,19 +106,32 @@ def seal(conn, now):
                 " FOR UPDATE OF a SKIP LOCKED",
                 {"ids": ids[start:start + BATCH_SIZE], "now": now},
             ).fetchall()
-            last = conn.execute(
-                "SELECT seq, hash FROM verilays_chain WHERE client = '' ORDER BY seq DESC LIMIT 1").fetchone()
-            seq, previous = (last["seq"], last["hash"]) if last else (0, START)
+            by_client = {}
             for row in rows:
-                seq += 1
-                content = _as_text(_verdict(row, seq, previous))
-                entry_hash = digest(content)
-                conn.execute(
-                    "INSERT INTO verilays_chain (seq, kind, action_id, content, prev_hash, hash)"
-                    " VALUES (%s, 'verdict', %s, %s, %s, %s)",
-                    (seq, row["action_id"], content, previous, entry_hash),
-                )
-                previous = entry_hash
+                # A store without the client column has one chain.
+                by_client.setdefault(row.get("client") or "", []).append(row)
+            # In name order, so two workers can't each wait for a chain the other one holds.
+            for client, theirs in sorted(by_client.items()):
+                _append(conn, client, theirs)
+
+
+def _append(conn, client, rows):
+    """Add the verdicts of these rows to the client's chain, inside the caller's transaction."""
+    # Held until the transaction ends: a second worker reads the chain's end only after these are in it.
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"verilays_chain:{client}",))
+    last = conn.execute(
+        "SELECT seq, hash FROM verilays_chain WHERE client = %s ORDER BY seq DESC LIMIT 1", (client,)).fetchone()
+    seq, previous = (last["seq"], last["hash"]) if last else (0, START)
+    for row in rows:
+        seq += 1
+        content = _as_text(_verdict(row, seq, previous))
+        entry_hash = digest(content)
+        conn.execute(
+            "INSERT INTO verilays_chain (client, seq, kind, action_id, content, prev_hash, hash)"
+            " VALUES (%s, %s, 'verdict', %s, %s, %s, %s)",
+            (client, seq, row["action_id"], content, previous, entry_hash),
+        )
+        previous = entry_hash
 
 
 def sealed_among(conn, action_ids):

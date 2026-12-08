@@ -1,4 +1,5 @@
 import contextlib
+import contextvars
 import dataclasses
 import datetime
 import functools
@@ -28,6 +29,11 @@ rules = {}
 
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours"}
 
+# The client the running code works for (see client()).
+_client = contextvars.ContextVar("verilays_client", default=None)
+# The name is part of the chain table's primary key, and Postgres limits how long an index entry may be.
+_MAX_CLIENT_LENGTH = 200
+
 
 def parse_duration(text: str) -> datetime.timedelta:
     """"10s", "5m", "1h" → a timedelta. Anything else raises ValueError."""
@@ -42,6 +48,29 @@ def init(dsn: str) -> None:
     global _dsn
     store.create_table(dsn)
     _dsn = dsn
+
+
+@contextlib.contextmanager
+def client(name: str):
+    """Actions recorded inside `with verilays.client("clinic-a"):` belong to that client, and are sealed
+    into that client's own chain. It follows async code, and the innermost block wins.
+
+    A name that isn't a non-empty str of at most 200 characters records no client, with a warning.
+    """
+    if not (isinstance(name, str) and 0 < len(name) <= _MAX_CLIENT_LENGTH and "\0" not in name):
+        # Fail open: the tool still runs and is checked, in the default chain.
+        log.warning("actions here are recorded with no client: its name must be a str of 1 to %d characters,"
+                    " got %.80r", _MAX_CLIENT_LENGTH, name)
+        name = None
+    token = _client.set(name)
+    try:
+        yield
+    finally:
+        # A block left from another context than it was entered in (a streamed response, say) can't be
+        # reset from here, and leaving it must not raise in the caller's code.
+        with contextlib.suppress(ValueError):
+            _client.reset(token)
+
 
 def trusted(tool_name: str, *, timeout: str = "1s") -> trust_records.TrustRecord:
     """Can this tool be relied on right now? True when trusted, and .reason says why.
@@ -90,7 +119,7 @@ def trusted(tool_name: str, *, timeout: str = "1s") -> trust_records.TrustRecord
 
 
 def _record(type, system, arguments, result, deadline, status="pending", error=None, check=None, run_id=None,
-            span_id=None, saved_fields=None, trust=None):
+            span_id=None, saved_fields=None, trust=None, client=None):
     if _dsn is None:
         log.warning("%s not recorded: verilays.init(dsn) was never called", type)
         return
@@ -106,7 +135,7 @@ def _record(type, system, arguments, result, deadline, status="pending", error=N
         result = {lookup: result[lookup]} if isinstance(result, dict) and lookup in result else None
     try:
         store.insert_action(_dsn, type, system, arguments, result, deadline, status=status,
-                            error=error, check=check, run_id=run_id, span_id=span_id, trust=trust)
+                            error=error, check=check, run_id=run_id, span_id=span_id, trust=trust, client=client)
     except Exception as e:
         log.warning("insert record error: %s", e)
 
@@ -174,6 +203,7 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
             @functools.wraps(fn)
             async def wrapper(*args, **kwargs):
                 run_id, span_id = _current_trace_ids()
+                of_client = _client.get()
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
                 arguments = _arguments(name, bound, from_state)
@@ -182,15 +212,16 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
                 except Exception as e:
                     _record(name, system, arguments, None, deadline, status="failed", error=repr(e),
                             check=check, run_id=run_id, span_id=span_id, saved_fields=saved_fields,
-                            trust=saved_rule)
+                            trust=saved_rule, client=of_client)
                     raise
                 _record(name, system, arguments, result, deadline, check=check, run_id=run_id,
-                        span_id=span_id, saved_fields=saved_fields, trust=saved_rule)
+                        span_id=span_id, saved_fields=saved_fields, trust=saved_rule, client=of_client)
                 return result
         else:
             @functools.wraps(fn)
             def wrapper(*args, **kwargs):
                 run_id, span_id = _current_trace_ids()
+                of_client = _client.get()
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
                 arguments = _arguments(name, bound, from_state)
@@ -199,10 +230,10 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
                 except Exception as e:
                     _record(name, system, arguments, None, deadline, status="failed", error=repr(e),
                             check=check, run_id=run_id, span_id=span_id, saved_fields=saved_fields,
-                            trust=saved_rule)
+                            trust=saved_rule, client=of_client)
                     raise
                 _record(name, system, arguments, result, deadline, check=check, run_id=run_id,
-                        span_id=span_id, saved_fields=saved_fields, trust=saved_rule)
+                        span_id=span_id, saved_fields=saved_fields, trust=saved_rule, client=of_client)
                 return result
 
         return wrapper
