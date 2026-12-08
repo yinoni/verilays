@@ -7,7 +7,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 import verilays
-from verilays import otel, store, trust, webhook
+from verilays import chain, otel, store, trust, webhook
 from verilays.checks import CHECKER_VERSION, CheckResult, ConfigError, DatabaseDown
 from verilays.platforms import PLATFORMS
 from verilays.systems import SYSTEMS
@@ -88,6 +88,7 @@ def run_once(now=None):
     A verified before deadline_at is checked again; if it no longer checks out, someone else
     changed it after the agent's write, so it becomes ambiguous (final), never a failure.
     A check that raises keeps the row's status until its late deadline, then expired.
+    Every verdict that is final by now is then sealed into the chain (see chain.py).
     With VERILAYS_WEBHOOK_URL set, every final failure is then sent there once (see _notify),
     and so is every change in a tool's trust (see _notify_trust).
     With an OTLP exporter set, every final verdict in a trace is then sent as a span once (see _export_spans).
@@ -133,6 +134,10 @@ def run_once(now=None):
                     break
                 last = rows[-1]
                 after = (last["created_at"], last["action_id"])
+            try:
+                chain.seal(conn, now)
+            except Exception as e:
+                log.warning("verdicts not sealed this pass, retrying next pass: %r", e)
             webhook_url = os.environ.get(webhook.ENV)
             if webhook_url:
                 answered = _notify(conn, now, webhook_url)

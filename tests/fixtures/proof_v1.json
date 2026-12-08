@@ -1,0 +1,83 @@
+{
+  "format": 1,
+  "action_id": "a248d0a1-0e18-49b2-bf6e-48d11e8c0b49",
+  "client": null,
+  "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "entries": [
+    {
+      "content": {
+        "action_id": "a248d0a1-0e18-49b2-bf6e-48d11e8c0b49",
+        "checker_version": "0.0.8",
+        "client": null,
+        "duplicate_of": null,
+        "evidence": {
+          "key": {
+            "id": 412
+          },
+          "patient": "Dana Cohen / דנה"
+        },
+        "final_at": "2026-12-08T15:53:43.456999+00:00",
+        "kind": "verdict",
+        "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "replaces": null,
+        "seq": 1,
+        "status": "verified",
+        "system": "calendar",
+        "tool": "book_appointment"
+      },
+      "hash": "144b6d77f66e652db4eed68dd35296e3f2ec629c854e0c62376b3abe7a1726f5"
+    },
+    {
+      "content": {
+        "action_id": "8b4a3371-0a7b-4619-92fc-5077357b02df",
+        "checker_version": "0.0.8",
+        "client": null,
+        "duplicate_of": null,
+        "evidence": {
+          "count": 10000000000000000,
+          "key": {
+            "id": 91
+          },
+          "price": 1.5
+        },
+        "final_at": "2026-12-08T15:53:43.488627+00:00",
+        "kind": "verdict",
+        "prev_hash": "144b6d77f66e652db4eed68dd35296e3f2ec629c854e0c62376b3abe7a1726f5",
+        "replaces": null,
+        "seq": 2,
+        "status": "verified",
+        "system": "calendar",
+        "tool": "cancel_appointment"
+      },
+      "hash": "d7864c6dc2f222f927a8fd58b06307208c26ff53526f1e055aa2927d31284014"
+    },
+    {
+      "content": {
+        "action_id": "2bc78647-bb31-4b0d-a9d8-9793e583674a",
+        "checker_version": "0.0.8",
+        "client": null,
+        "duplicate_of": null,
+        "evidence": {
+          "diff": {
+            "time": {
+              "expected": "14:00",
+              "got": "15:00"
+            }
+          },
+          "key": {
+            "id": 77
+          }
+        },
+        "final_at": "2026-12-08T15:53:44.470770+00:00",
+        "kind": "verdict",
+        "prev_hash": "d7864c6dc2f222f927a8fd58b06307208c26ff53526f1e055aa2927d31284014",
+        "replaces": null,
+        "seq": 3,
+        "status": "mismatch",
+        "system": "calendar",
+        "tool": "move_appointment"
+      },
+      "hash": "c27e20540a281cde556924d3d78a423ff3b1184bbd8009cf1ebbf519686d5ba7"
+    }
+  ]
+}

@@ -49,11 +49,12 @@ ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS checker_version text
 # verified is final once the deadline passes. missing and mismatch are final once the late deadline
 # passes (as long again after the deadline as the action had before it); before that, a later check
 # can still find the write and make it verified_late.
-# Written for the action table aliased as a.
-FINAL = ("(a.status IN ('verified_late', 'ambiguous', 'expired', 'failed')"
-         " OR (a.status = 'verified' AND a.deadline_at <= now())"
-         " OR (a.status IN ('missing', 'mismatch')"
-         "     AND a.deadline_at + (a.deadline_at - a.created_at) <= now()))")
+# Written for the action table aliased as a. FINAL_BY says the same for a given time instead of now().
+FINAL_BY = ("(a.status IN ('verified_late', 'ambiguous', 'expired', 'failed')"
+            " OR (a.status = 'verified' AND a.deadline_at <= {now})"
+            " OR (a.status IN ('missing', 'mismatch')"
+            "     AND a.deadline_at + (a.deadline_at - a.created_at) <= {now}))")
+FINAL = FINAL_BY.format(now="now()")
 
 # The tool's trust rule as it was when the action ran; NULL when it has none.
 ADD_TRUST = """
@@ -67,6 +68,27 @@ CREATE TABLE IF NOT EXISTS verilays_trust (
     state text NOT NULL,
     reason text NOT NULL
 )
+"""
+
+# One row per sealed verdict (see chain.py). Rows are only ever added. client is '' for the default chain.
+CREATE_CHAIN_TABLE = """
+CREATE TABLE IF NOT EXISTS verilays_chain (
+    client text NOT NULL DEFAULT '',
+    seq bigint NOT NULL,
+    kind text NOT NULL,
+    action_id uuid NOT NULL,
+    replaces bigint,
+    content text NOT NULL,
+    prev_hash text NOT NULL,
+    hash text NOT NULL,
+    written_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (client, seq)
+)
+"""
+
+# An action's verdict is sealed once.
+CREATE_CHAIN_INDEX = """
+CREATE UNIQUE INDEX IF NOT EXISTS verilays_chain_verdict ON verilays_chain (action_id) WHERE kind = 'verdict'
 """
 
 # Stores created before the OTLP export existed get the column; their final rows are then exported once.
@@ -123,6 +145,10 @@ def upgrade(conn, lock_timeout="2s"):
     with conn.transaction(), conn.cursor(row_factory=tuple_row) as cursor:
         if cursor.execute("SELECT to_regclass('verilays_trust')").fetchone()[0] is None:
             cursor.execute(CREATE_TRUST_TABLE)
+    with conn.transaction(), conn.cursor(row_factory=tuple_row) as cursor:
+        if cursor.execute("SELECT to_regclass('verilays_chain')").fetchone()[0] is None:
+            cursor.execute(CREATE_CHAIN_TABLE)
+            cursor.execute(CREATE_CHAIN_INDEX)
 
 
 def insert_action(dsn, action_type, system, params, result, deadline=datetime.timedelta(minutes=1),

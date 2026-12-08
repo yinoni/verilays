@@ -329,6 +329,39 @@ if not record:                             # true only when trusted
 
 To see it by hand, run the [demo](#demo): its report opens with the trust of each tool, and `create_booking` is not trusted. Then add `trust={"needs": 5, "allowed_failures": 3}` to its decorator in `examples/bookings_demo/__main__.py` and run it again: with three failures allowed, it reads `trusted`, and still does a minute later, when the mismatched booking counts against it too (the missing one is older than the last five).
 
+### Sealed verdicts
+
+Your action store is your own Postgres, so a client who asks "did that really happen?" has to take your word for the row. The worker therefore seals every final verdict into a chain: each entry holds a SHA-256 of the verdict and of the entry before it. A verdict that is changed, removed or moved afterwards no longer adds up.
+
+When someone asks about an action, hand them its proof:
+
+```bash
+verilays proof 6b909e47-3c1a-4a43-9f2e-0d6c5b8e7a10   # writes proof-6b909e47-....json
+```
+
+They check it themselves, with no database, no network and no settings:
+
+```bash
+verilays verify proof.json --head <a fingerprint they received earlier>
+```
+
+`verify` prints the verdict (tool, status, what was looked up, when it became final, which version checked it) and exits 1 with `NOT VERIFIED`, naming the entry, if anything was changed, is missing or is out of order.
+
+- **What the hash covers:** the action id, tool, system, status, evidence, checker version, duplicate, when it became final, its place in the chain and the previous hash. Hashed as JSON with sorted keys, no spaces, UTF-8.
+- **When it's sealed:** `verified` once its deadline passes, `mismatch` and `missing` when the late window ends, `verified_late`, `ambiguous`, `expired` and `failed` on the next pass. Verdicts already final when you upgrade are sealed on the first pass, oldest first.
+- **The head** is the newest entry's hash (`verilays proof` prints it). Without one received earlier, a proof only shows that it agrees with itself: whoever holds the database could rebuild the whole chain. From the moment someone holds a head, anything sealed under it can't change without `--head` failing.
+- **What it doesn't prove:** that the check itself was honest. You run the worker.
+- **What a proof contains:** the verdicts sealed from the asked action onwards, with their evidence. Every action is in the one chain, so hand a proof only to someone who may see all of them.
+
+The chain is in the `verilays_chain` table, which Verilays only ever adds to. A verdict's evidence is copied into it, so deleting an action's row doesn't delete what was sealed about it.
+
+To see it by hand on [DBOS's refunds agent](https://github.com/dbos-inc/dbos-demo-apps/tree/main/python/reliable-refunds-langchain): decorate its `process_refund` tool with `@verilays.action.postgres("process_refund", table="purchases", lookup_field="order_id", expected={"order_status": "REFUNDED"})`, make a refund, and run the worker until the deadline passes. Then:
+
+1. `verilays proof <action_id> --out proof.json`, with the id from `verilays report` or the worker's log.
+2. `verilays verify proof.json` reads `Intact`.
+3. Edit the verdict in Postgres: `UPDATE verilays_chain SET content = replace(content, '"verified"', '"mismatch"');`
+4. `verilays proof` and `verilays verify` again: `NOT VERIFIED: entry 1 was changed after it was sealed`.
+
 ## How it works
 
 1. The decorator runs your tool unchanged, then records the tool name, a deadline and what the worker needs to check: for `action.postgres`, only the lookup field and the compared fields. A custom `verify=` check also saves the tool's arguments and result.
