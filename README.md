@@ -219,7 +219,7 @@ It's sent once, when the status is final: `verified` after its deadline, `missin
 
 ### Alerts to a webhook
 
-Give the worker a URL in `.env`, and it POSTs each failure there as JSON, each change in a tool's [trust](#trust-per-tool), each [re-check](#re-checks) of a sealed verdict, and each chain's latest [fingerprint](#sealed-verdicts):
+Give the worker a URL in `.env`, and it POSTs each failure there as JSON, each change in a tool's [trust](#trust-per-tool), each [change to a sealed verdict](#re-checks), and each chain's latest [fingerprint](#sealed-verdicts):
 
 ```
 VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
@@ -437,7 +437,7 @@ To see it by hand:
 
 #### Re-checks
 
-A sealed verdict is never rewritten. Upgrading checks nothing again by itself. If the action's row later says something else (you set it back to `pending` and a newer version checked it again, say), the worker adds a `recheck` entry that names the one it replaces, once the new verdict is final. `verilays verify` shows both, and the webhook hears about it once:
+A sealed verdict is never rewritten. Upgrading checks nothing again by itself. If the action's row later says something else, the worker adds an entry that names the one it replaces, once the new verdict is final. It is a `recheck` when a check wrote the new values (you set the row back to `pending` and a newer version checked it again, say), and `changed` when anything else did, such as an edit by hand. `verilays verify` shows both entries, and the webhook hears about it once:
 
 ```json
 {
@@ -454,13 +454,14 @@ A sealed verdict is never rewritten. Upgrading checks nothing again by itself. I
 }
 ```
 
-The worker looks at rows whose `updated_at` is newer than their latest entry. A record that was found on time stays `verified` when checked again later, not `verified_late`. A new verdict that is a failure also sends the usual alert, if that action never sent one.
+For an edit no check made, the `event` is `changed_without_check` and the `text` says `was changed with no new check by the worker`. The worker looks at rows whose `updated_at` is newer than their latest entry, so an edit that leaves `updated_at` alone adds nothing; the sealed entry still says what was found. A record that was found on time stays `verified` when checked again later, not `verified_late`. A new verdict that is a failure also sends the usual alert, if that action never sent one.
 
 To see it by hand, with the webhook from the steps above:
 
-1. Take a verdict that is already sealed and change it, as a newer version would: `UPDATE verilays_actions SET status = 'mismatch', checker_version = '9.9.9', updated_at = now() WHERE action_id = '<action_id>';`
-2. Run the worker. Once twice the action's deadline has passed since the call, the re-check notice arrives.
-3. `verilays proof <action_id> --out proof.json`, then `verilays verify proof.json`: the original verdict, then `Checked again (entry …)`.
+1. Take a `verified` action that is already sealed, and change its record in your own database so it no longer matches.
+2. Have it checked again: `UPDATE verilays_actions SET status = 'pending', updated_at = now() WHERE action_id = '<action_id>';`
+3. Run the worker. Once twice the action's deadline has passed since the call, the re-check notice arrives.
+4. `verilays proof <action_id> --out proof.json`, then `verilays verify proof.json`: the original verdict, then `Checked again (entry …)`.
 
 ## How it works
 

@@ -285,6 +285,10 @@ def _check_row(conn, row, now, connections, platforms=()):
         (status, error, _jsonb(evidence) if evidence is not None else None, checker_version, duplicate_of, attempt,
          now, row["action_id"]),
     )
+    # Marks these values as a check's own, so the chain can tell a later change that no check made.
+    if "checked_as" in row:
+        conn.execute(f"UPDATE verilays_actions a SET checked_as = {store.VERDICT_MARK} WHERE a.action_id = %s",
+                     (row["action_id"],))
 
     # Only on a change: a verified row is rechecked every pass until its deadline.
     # No run_id: the tool ran outside a trace, so there's nothing to attach the verdict to.
@@ -342,7 +346,7 @@ def _webhook_answered(error):
 
 
 def _notify_rechecks(conn, url):
-    """Announce each re-check entry once. A refused one is tried next pass; when the webhook can't be
+    """Announce each change to a sealed verdict once: a re-check, or an edit no check made. A refused one is tried next pass; when the webhook can't be
     reached at all, this stops, so a down webhook costs one timeout per pass here."""
     with conn.transaction():
         due = chain.unannounced_rechecks(conn)

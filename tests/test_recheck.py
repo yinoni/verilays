@@ -6,13 +6,19 @@ import verilays
 from tests.test_chain import book_and_seal, contents, make_proof, verify
 from tests.test_webhook import webhook  # noqa: F401 - a fixture
 from tests.test_worker import SECOND, book_tool, late_deadline, only_row
+from verilays.store import VERDICT_MARK
 from verilays.worker import run_once
 
 
 def checked_again(db, status="mismatch", version="9.9.9"):
-    """What a rerun by a newer verilays leaves on the row."""
+    """What a rerun by a newer verilays leaves on the row: its verdict, marked as the worker's own."""
     db.execute("UPDATE verilays_actions SET status = %s, checker_version = %s, updated_at = now()",
                (status, version))
+    db.execute(f"UPDATE verilays_actions a SET checked_as = {VERDICT_MARK}")
+
+
+def edited_by_hand(db, status):
+    db.execute("UPDATE verilays_actions SET status = %s, updated_at = now()", (status,))
 
 
 def proof_of(tmp_path, row):
@@ -211,3 +217,34 @@ def test_checking_a_late_verdict_again_keeps_how_late_it_was_first_seen(bookings
 
     assert only_row(bookings)["evidence"]["late_by_seconds"] == 5
     assert len(proof_of(tmp_path, row)["entries"]) == 1
+
+
+def test_an_edit_no_check_made_is_not_called_a_recheck(bookings, webhook, tmp_path):  # noqa: F811
+    [row] = book_and_seal(bookings)
+
+    edited_by_hand(bookings, "mismatch")
+    run_once(now=late_deadline(row))
+    path = make_proof(tmp_path, row["action_id"])
+    result = verify(path)
+
+    assert [c["kind"] for c in contents(json.loads(path.read_text()))] == ["verdict", "changed"]
+    assert result.exit_code == 0, result.output
+    assert "Changed without a new check (entry 2)" in result.output
+    assert "Checked again" not in result.output
+    assert result.output.count("checked  by verilays") == 1
+    assert rechecks(webhook) == []
+    [notice] = [body for body in webhook.received if body.get("event") == "changed_without_check"]
+    assert notice["text"] == (f"create_booking action {str(row['action_id'])[:8]} was changed with no new check"
+                              " by the worker: was verified, now mismatch.")
+
+
+def test_an_edit_after_a_real_recheck_is_still_not_called_one(bookings, tmp_path):
+    [row] = book_and_seal(bookings)
+    bookings.execute("UPDATE verilays_actions SET status = 'pending', updated_at = now()")
+    run_once(now=late_deadline(row))  # checked again, same verdict: nothing to add
+    assert len(proof_of(tmp_path, row)["entries"]) == 1
+
+    edited_by_hand(bookings, "missing")
+    run_once(now=late_deadline(row) + SECOND)
+
+    assert [c["kind"] for c in contents(proof_of(tmp_path, row))] == ["verdict", "changed"]
