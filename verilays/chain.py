@@ -358,7 +358,8 @@ def _covering(proof, head):
             return index
     if head == proof["previous_hash"]:
         raise ProofError("the head you gave is from before this verdict was sealed, so it doesn't cover it")
-    raise ProofError("the head you gave isn't in this proof: the file was cut short, the chain was rebuilt, or the head is another chain's")
+    raise ProofError("the head you gave isn't in this proof: the file was cut short, the chain was rebuilt,"
+                     " or the head is another chain's")
 
 
 def _shown(value):

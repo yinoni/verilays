@@ -346,8 +346,9 @@ def _webhook_answered(error):
 
 
 def _notify_rechecks(conn, url):
-    """Announce each change to a sealed verdict once: a re-check, or an edit no check made. A refused one is tried next pass; when the webhook can't be
-    reached at all, this stops, so a down webhook costs one timeout per pass here."""
+    """Announce each change to a sealed verdict once: a re-check, or an edit no check made. A refused one
+    is tried next pass; when the webhook can't be reached at all, this stops, so a down webhook costs one
+    timeout per pass here."""
     with conn.transaction():
         due = chain.unannounced_rechecks(conn)
     for entry in due:
