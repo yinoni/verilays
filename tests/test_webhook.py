@@ -16,12 +16,17 @@ from tests.test_worker import SECOND, book_tool, in_trace, late_deadline, only_r
 
 
 class WebhookServer(http.server.ThreadingHTTPServer):
-    """A local webhook that records each JSON body it gets, and answers with `answer`."""
+    """A local webhook that records each JSON body it gets, and answers with `answer`.
+
+    Chain heads go in `heads`, everything else in `received`. `refuses` names an event answered with 500.
+    """
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), WebhookHandler)
         self.received = []
+        self.heads = []
         self.answer = 200
+        self.refuses = None
 
     def statuses(self):
         return [body["status"] for body in self.received]
@@ -31,8 +36,9 @@ class WebhookHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers["Content-Length"])
         body = json.loads(self.rfile.read(length))
-        self.server.received.append(body)
-        self.send_response(self.server.answer)
+        event = body.get("event")
+        (self.server.heads if event == "chain_head" else self.server.received).append(body)
+        self.send_response(500 if event and event == self.server.refuses else self.server.answer)
         self.end_headers()
 
     def log_message(self, *args):

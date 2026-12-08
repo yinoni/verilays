@@ -1,4 +1,4 @@
-"""A local webhook to try VERILAYS_WEBHOOK_URL by hand: it prints every failure and trust change the worker POSTs.
+"""A local webhook to try VERILAYS_WEBHOOK_URL by hand: it prints every message the worker POSTs.
 
     uv run python tests/webhook_receiver.py              # listens on http://127.0.0.1:8765/
     export VERILAYS_WEBHOOK_URL=http://127.0.0.1:8765/
@@ -15,7 +15,8 @@ class Receiver(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers["Content-Length"])
         body = json.loads(self.rfile.read(length))
-        print(f"\n--- {body.get('event') or body['status']}: {body['tool_name']} ---")
+        about = body.get("tool_name") or body.get("client") or "no client"
+        print(f"\n--- {body.get('event') or body['status']}: {about} ---")
         print(body["text"])
         print(json.dumps(body, indent=2))
         self.send_response(200)

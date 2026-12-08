@@ -1,4 +1,5 @@
 import datetime
+import json
 import logging
 import os
 import uuid
@@ -73,6 +74,10 @@ def _flush(platform):
 
 BATCH_SIZE = 100
 
+# How long after a chain's head was sent before it is sent again: sooner when the chain moved.
+HEAD_AFTER_MOVING = datetime.timedelta(minutes=5)
+HEAD_WHEN_QUIET = datetime.timedelta(hours=1)
+
 
 def run_once(now=None):
     """Check every pending action, every verified before its deadline_at, and every missing or
@@ -90,7 +95,7 @@ def run_once(now=None):
     A check that raises keeps the row's status until its late deadline, then expired.
     Every verdict that is final by now is then sealed into the chain (see chain.py).
     With VERILAYS_WEBHOOK_URL set, every final failure is then sent there once (see _notify),
-    and so is every change in a tool's trust (see _notify_trust).
+    so is every change in a tool's trust (see _notify_trust), and each chain's head (see _notify_heads).
     With an OTLP exporter set, every final verdict in a trace is then sent as a span once (see _export_spans).
     """
     # A row that stays pending must not come back in this pass, so each batch starts after the last one.
@@ -147,6 +152,10 @@ def run_once(now=None):
                     _notify_trust(conn, webhook_url, sending=answered)
                 except Exception as e:
                     log.warning("trust changes not checked this pass: %r", e)
+                try:
+                    _notify_heads(conn, webhook_url, now)
+                except Exception as e:
+                    log.warning("chain heads not sent this pass: %r", e)
             if exporter:
                 _export_spans(conn, now, exporter)
     finally:
@@ -283,12 +292,55 @@ def _notify(conn, now, url):
                 (now, BATCH_SIZE),
             ).fetchall()
             for row in rows:
-                if not _send_to_webhook(url, row):
+                if not _send_to_webhook(url, row, _chain_entry(conn, row["action_id"])):
                     return False
                 conn.execute("UPDATE verilays_actions SET notified = true WHERE action_id = %s",
                              (row["action_id"],))
         if len(rows) < BATCH_SIZE:
             return True
+
+
+def _chain_entry(conn, action_id):
+    """The verdict's place in its chain for the failure message, or None. A failure is sent either way."""
+    try:
+        with conn.transaction():
+            return chain.verdict_entry(conn, action_id)
+    except psycopg.Error as e:
+        log.warning("couldn't read the chain: %r", e)
+        return None
+
+
+def _notify_heads(conn, url, now):
+    """Send each chain's head: HEAD_AFTER_MOVING after its last one when the chain moved, and
+    HEAD_WHEN_QUIET after it when it didn't, so silence means something broke.
+
+    A head is noted only once the webhook took it, so a refused one is tried next pass. Stops at the
+    first failed send, so a down webhook costs one timeout per pass here.
+    """
+    with conn.transaction():
+        heads = chain.heads(conn)
+    for head in heads:
+        client = head["client"]
+        with conn.transaction():
+            conn.execute("INSERT INTO verilays_heads (client) VALUES (%s) ON CONFLICT DO NOTHING", (client,))
+            # Locked until the head is sent, so a second worker doesn't send it too.
+            last = conn.execute("SELECT * FROM verilays_heads WHERE client = %s FOR UPDATE SKIP LOCKED",
+                                (client,)).fetchone()
+            if last is None:  # the other worker has it
+                continue
+            if last["sent_at"] is not None:
+                wait = HEAD_AFTER_MOVING if head["hash"] != last["hash"] else HEAD_WHEN_QUIET
+                if now - last["sent_at"] < wait:
+                    continue
+            try:
+                final_at = json.loads(head["content"])["final_at"]
+                webhook.send_head(url, client or None, head["seq"], head["hash"], final_at)
+            except Exception as e:
+                log.warning("chain head not sent to the webhook, retrying next pass: %r", e)
+                return
+            conn.execute("UPDATE verilays_heads SET seq = %s, hash = %s, sent_at = %s WHERE client = %s",
+                         (head["seq"], head["hash"], now, client))
+            log.info("chain head %s (entry %s) sent to the webhook", head["hash"][:8], head["seq"])
 
 
 def _notify_trust(conn, url, sending):
@@ -344,10 +396,10 @@ def _send_trust_to_webhook(url, tool, saved, record):
     return True
 
 
-def _send_to_webhook(url, row):
+def _send_to_webhook(url, row, chain_entry):
     # A webhook being down must not stop the worker; the row is sent again next pass.
     try:
-        webhook.send(url, row)
+        webhook.send(url, row, chain_entry)
     except Exception as e:
         log.warning("action %s → %s not sent to the webhook, retrying next pass: %r",
                     row["action_id"], row["status"], e)

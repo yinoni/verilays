@@ -162,6 +162,20 @@ def sealed_among(conn, action_ids):
         "SELECT action_id FROM verilays_chain WHERE action_id = ANY(%s)", (action_ids,))}
 
 
+def verdict_entry(conn, action_id):
+    """Where the action's verdict is in its chain, as {"seq", "hash"}, or None when it isn't sealed."""
+    return conn.execute("SELECT seq, hash FROM verilays_chain WHERE action_id = %s AND kind = 'verdict'",
+                        (action_id,)).fetchone()
+
+
+def heads(conn):
+    """Each chain's newest entry, as rows of client ('' for the default chain), seq, hash and content."""
+    # shortcut: reads every entry's key to find the newest of each chain; keep the head per client in a
+    # table of its own if that gets slow.
+    return conn.execute("SELECT DISTINCT ON (client) client, seq, hash, content FROM verilays_chain"
+                        " ORDER BY client, seq DESC").fetchall()
+
+
 def _find_action(conn, given, sealed):
     """The action whose id is `given`, or starts with it, as `verilays report` shows ids."""
     start = given.strip().lower()
