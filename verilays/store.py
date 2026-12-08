@@ -176,12 +176,17 @@ def insert_action(dsn, action_type, system, params, result, deadline=datetime.ti
                 (action_type, system, _jsonb(params), _jsonb(result), status, deadline, error,
                  _jsonb(check) if check else None, run_id, span_id, *optional.values()),
             )
-    except psycopg.errors.UndefinedColumn:
-        if not optional:
+    except psycopg.errors.UndefinedColumn as e:
+        # A column couldn't be added (a role that doesn't own the table, say).
+        if client is not None and '"client"' in str(e):
+            # Never record it without its client: it would be sealed in the default chain, where a
+            # proof can show it to another client.
+            log.warning("%s runs but is not checked: the store has no client column yet. Start the worker of"
+                        " this version, or call verilays.init as the table's owner", action_type)
+            return
+        if not trust:
             raise
-        # A column couldn't be added (a role that doesn't own the table, say). Checking the action
-        # matters more than saving its rule or client.
-        words = {"trust": "trust rule", "client": "client"}
-        log.warning("%s recorded without its %s: the store has no %s column", action_type,
-                    " and ".join(words[name] for name in optional), " or ".join(optional))
-        insert_action(dsn, action_type, system, params, result, deadline, status, error, check, run_id, span_id)
+        # Checking the action matters more than saving its rule.
+        log.warning("%s recorded without its trust rule: the store has no trust column", action_type)
+        insert_action(dsn, action_type, system, params, result, deadline, status, error, check, run_id, span_id,
+                      client=client)

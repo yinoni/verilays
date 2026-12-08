@@ -50,6 +50,17 @@ def init(dsn: str) -> None:
     _dsn = dsn
 
 
+def _usable(name):
+    """Whether Postgres can store this as a client's name."""
+    if not (isinstance(name, str) and 0 < len(name) <= _MAX_CLIENT_LENGTH and "\0" not in name):
+        return False
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate, which json.loads lets through
+        return False
+    return True
+
+
 @contextlib.contextmanager
 def client(name: str):
     """Actions recorded inside `with verilays.client("clinic-a"):` belong to that client, and are sealed
@@ -57,7 +68,7 @@ def client(name: str):
 
     A name that isn't a non-empty str of at most 200 characters records no client, with a warning.
     """
-    if not (isinstance(name, str) and 0 < len(name) <= _MAX_CLIENT_LENGTH and "\0" not in name):
+    if not _usable(name):
         # Fail open: the tool still runs and is checked, in the default chain.
         log.warning("actions here are recorded with no client: its name must be a str of 1 to %d characters,"
                     " got %.80r", _MAX_CLIENT_LENGTH, name)

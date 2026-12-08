@@ -65,9 +65,8 @@ def _final_at(row):
     return final.isoformat()
 
 
-def _verdict(row, seq, previous):
+def _verdict(row, seq, previous, duplicate_of):
     """What the hash covers for the action's verdict."""
-    duplicate_of = row["duplicate_of"]
     return {
         "kind": "verdict",
         "client": row.get("client"),
@@ -124,7 +123,7 @@ def _append(conn, client, rows):
     seq, previous = (last["seq"], last["hash"]) if last else (0, START)
     for row in rows:
         seq += 1
-        content = _as_text(_verdict(row, seq, previous))
+        content = _as_text(_verdict(row, seq, previous, _own_duplicate_of(conn, row)))
         entry_hash = digest(content)
         conn.execute(
             "INSERT INTO verilays_chain (client, seq, kind, action_id, content, prev_hash, hash)"
@@ -132,6 +131,29 @@ def _append(conn, client, rows):
             (client, seq, row["action_id"], content, previous, entry_hash),
         )
         previous = entry_hash
+
+
+def _own_duplicate_of(conn, row):
+    """The row's duplicate_of, unless it is another client's action: a worker from before clients matched
+    duplicates across them, and that id doesn't belong in this client's chain."""
+    duplicate_of = row["duplicate_of"]
+    if duplicate_of is None or "client" not in row:
+        return duplicate_of
+    anothers = conn.execute(
+        "SELECT 1 FROM verilays_actions WHERE action_id = %s AND client IS DISTINCT FROM %s",
+        (duplicate_of, row["client"])).fetchone()
+    return None if anothers else duplicate_of
+
+
+def default_chain_warning(dsn, proof):
+    """What to tell whoever made a default-chain proof in a store that has clients, or None."""
+    if proof["client"] is not None:
+        return None
+    with psycopg.connect(dsn, connect_timeout=5) as conn:
+        if conn.execute("SELECT 1 FROM verilays_chain WHERE client <> '' LIMIT 1").fetchone() is None:
+            return None
+    return ("Note: this proof is from the default chain, so it holds every later verdict that has no client."
+            " Hand it only to someone who may see all of those.")
 
 
 def sealed_among(conn, action_ids):

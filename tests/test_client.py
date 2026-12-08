@@ -12,7 +12,7 @@ from psycopg.rows import dict_row
 
 import verilays
 from tests.conftest import DSN
-from tests.test_chain import actions, contents, make_proof, verify
+from tests.test_chain import actions, cli, contents, make_proof, verify
 from tests.test_worker import book_tool
 from verilays import chain
 from verilays.worker import run_once
@@ -120,7 +120,7 @@ def test_a_tool_that_raises_is_recorded_for_its_client(db):
     assert clients(db) == ["clinic-a"]
 
 
-@pytest.mark.parametrize("name", [None, "", 7, "clinic\0a", "x" * 201])
+@pytest.mark.parametrize("name", [None, "", 7, "clinic\0a", "x" * 201, "clinic\ud800"])
 def test_a_name_that_cannot_be_used_records_no_client_and_the_tool_still_runs(bookings, caplog, name):
     with caplog.at_level(logging.WARNING), verilays.client("outer"), verilays.client(name):
         result = book_tool()(room=1, start_time="10:00")
@@ -147,14 +147,67 @@ def test_a_store_from_before_clients_gets_the_column(bookings):
     assert clients(bookings) == ["clinic-a"]
 
 
-def test_a_store_without_the_column_still_records_the_action(bookings, caplog):
+def test_a_call_for_a_client_is_never_recorded_without_it(bookings, caplog):
+    # Recorded without its client, it would be sealed in the default chain next to other clients'.
     bookings.execute("ALTER TABLE verilays_actions DROP COLUMN client")
 
-    with caplog.at_level(logging.WARNING):
-        book_for("clinic-a", room=1)
+    with caplog.at_level(logging.WARNING), verilays.client("clinic-a"):
+        result = book_tool()(room=1, start_time="10:00")
 
+    assert result["id"]
+    assert actions(bookings) == []
+    assert "not checked" in caplog.text
+
+    book_tool()(room=2, start_time="10:00")  # no client: nothing to lose, so recorded
     assert len(actions(bookings)) == 1
-    assert "no client column" in caplog.text
+
+
+def test_a_missing_trust_column_does_not_cost_the_call_its_client(bookings):
+    bookings.execute("ALTER TABLE verilays_actions DROP COLUMN trust")
+
+    @verilays.action(tool_name="send", system="test", verify=lambda p, r, c: None, trust={"needs": 2})
+    def send():
+        return {}
+
+    with verilays.client("clinic-a"):
+        send()
+
+    assert clients(bookings) == ["clinic-a"]
+
+
+def test_another_clients_action_id_is_never_sealed_as_a_duplicate(bookings, tmp_path):
+    book_for("clinic-a", room=1)
+    book_for("clinic-b", room=1)
+    book_for("clinic-b", room=1)
+    run_once()
+    a_row, b_first, b_again = actions(bookings)
+    # What a worker from before clients writes: it matched duplicates across them.
+    bookings.execute("UPDATE verilays_actions SET duplicate_of = %s WHERE action_id = %s",
+                     (a_row["action_id"], b_first["action_id"]))
+    bookings.execute("UPDATE verilays_actions SET duplicate_of = %s WHERE action_id = %s",
+                     (b_first["action_id"], b_again["action_id"]))
+    run_once(now=b_again["deadline_at"])
+
+    first, again = contents(json.loads(make_proof(tmp_path, b_first["action_id"]).read_text()))
+
+    assert first["duplicate_of"] is None
+    assert again["duplicate_of"] == str(b_first["action_id"])
+
+
+def test_a_default_chain_proof_warns_once_there_are_clients(bookings, tmp_path):
+    book_tool()(room=1, start_time="10:00")
+    [untagged] = seal_all(bookings)
+
+    def proof(row):
+        return cli("proof", str(row["action_id"]), "--out", str(tmp_path / "p.json")).output
+
+    assert "default chain" not in proof(untagged)
+
+    book_for("clinic-a", room=2)
+    _, tagged = seal_all(bookings)
+
+    assert "default chain" in proof(untagged)
+    assert "default chain" not in proof(tagged)
 
 
 def test_the_same_booking_for_two_clients_is_not_a_duplicate(bookings, monkeypatch):
