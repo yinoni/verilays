@@ -4,7 +4,7 @@ import pytest
 
 import verilays
 from tests.conftest import DSN
-from tests.test_report import report, seed
+from tests.test_report import count_table, report, seed
 from tests.test_worker import SECOND, book_tool, in_trace, late_deadline, only_row
 from verilays import worker
 from verilays.checks import CheckResult
@@ -192,7 +192,7 @@ def test_the_report_counts_verified_late_apart_from_verified_and_failures(db, mo
 
     out = report(monkeypatch)
 
-    assert out.splitlines()[:2] == [
+    assert count_table(out)[:2] == [
         "                verified  verified_late  missing",
         "create_booking         1              1        1",
     ]
@@ -237,7 +237,7 @@ def test_the_summary_counts_verified_late_apart_and_keeps_an_in_window_missing_c
     seed(db, "create_booking", "missing", seconds_ago=90)  # inside its late window: can still turn verified_late
     seed(db, "create_booking", "missing", seconds_ago=3600)
 
-    tool = summary(DSN)["create_booking"]
+    tool = summary(DSN)["tools"]["create_booking"]
 
     assert tool["verified_late"] == 1
     assert tool["verified"] == 0

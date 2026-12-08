@@ -217,7 +217,7 @@ It's sent once, when the status is final: `verified` after its deadline, `missin
 
 ### Alerts to a webhook
 
-Give the worker a URL in `.env`, and it POSTs each failure there as JSON:
+Give the worker a URL in `.env`, and it POSTs each failure there as JSON, and each change in a tool's [trust](#trust-per-tool):
 
 ```
 VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
@@ -226,6 +226,25 @@ VERILAYS_WEBHOOK_URL=https://your-app.example.com/verilays-alerts
 It sends `missing`, `mismatch`, `ambiguous` and `expired`, once each, only when the status is final. A `missing` or `mismatch` is sent when its late window ends (twice the deadline), since a later check could still find the write and make it `verified_late`. So with a 1 hour deadline, a mismatch alert arrives up to 2 hours after the tool ran.
 
 The body's `text` explains what happened in plain sentences, so a Slack incoming webhook shows it as the message. The other fields are for code: `action_id`, `tool_name`, `status`, `checker_version`, `evidence`, `error`, the saved `params` and `result`, and `run_id` and `span_id` (`null` when the tool ran outside a trace). If the webhook is down, the worker logs a warning and tries again on its next pass. An alert can arrive twice, so use `action_id` to skip one you've already seen.
+
+**When a tool's trust changes**, the worker sends a second kind of message, the one with an `event` field:
+
+```json
+{
+  "event": "trust_changed",
+  "text": "issue_refund lost trust: mismatch on 3 Dec, action 6b909e47: 1 failure in the last 50, allows 0. It was trusted, 50 of the last 50 clean.",
+  "tool_name": "issue_refund",
+  "previous_state": "trusted",
+  "state": "not_trusted",
+  "reason": "mismatch on 3 Dec, action 6b909e47: 1 failure in the last 50, allows 0"
+}
+```
+
+It also carries the counts (`clean`, `failures`, `unknown`, `waiting`), the rule (`needs`, `allowed_failures`, `since`), `last_failure` and `clean_since`. It has no `action_id` or `status`, so if your code reads those, check for `event` first: a message your endpoint rejects is sent again on every pass.
+
+You get one message each time a tool loses trust, earns it, or goes from new to not trusted. The first time the worker watches your store it only notes where each tool stands, so upgrading is quiet. A tool you add later starts as new, so you hear about it if it fails or earns trust. If the webhook is down while a tool changes and changes back, there's nothing left to say and no trust message is sent; the failure message still is.
+
+To see it by hand, run `uv run python tests/webhook_receiver.py`, set `VERILAYS_WEBHOOK_URL=http://127.0.0.1:8765/` for the worker, and give one tool `trust={"needs": 1}`. Call it once with a write that works: after its deadline the message says it's trusted. Call it again so the write doesn't happen: after twice the deadline it says the tool lost trust.
 
 ### Ask from an agent (MCP)
 
@@ -263,11 +282,73 @@ For any other MCP client, `pip install "verilays[mcp]"` and point it at the comm
 
 Its tool `list_actions` returns the same actions `verilays report` lists under "Needs attention", newest first, at most 50. It leaves out verdicts that can still change, such as a `mismatch` before its deadline or a `missing` inside its late window. Each action has a `reason` (the report's line), the `diff`, the saved `params`, and the `run_id` and `span_id` of the trace.
 
-Its tool `summary` gives each tool's counts: what needs attention by status, how many verified, and what's still being checked. For a `mismatch`, `by_field` names the fields that differed, with `failing_since`, when each field started failing, so a new break stands out from an old one. `since` (e.g. `"1h"`) compares it with the window before.
+Its tool `summary` answers "which tools can I rely on?": one line for the whole agent, and each tool's trust, the same answer [`verilays.trusted()`](#trust-per-tool) gives (after you change a tool's rule, from its next action). Toward trust, `verified` and `verified_late` are clean; `mismatch`, `missing`, `failed` and any duplicate are failures; `ambiguous`, `expired` and `check_error` are shown as unknown and not counted; `pending` and a verdict that can still change aren't counted yet.
+
+To try it by hand, point the server at your store and tell your agent: *"Ask Verilays which of my agent's tools I can rely on, and why not the others."* Name Verilays, or a coding agent may think you mean its own tools.
+
+It also gives each tool's counts: what needs attention by status, how many verified, how many repeated an earlier action, and what's still being checked. For a `mismatch`, `by_field` names the fields that differed, with `failing_since`, when each field started failing, so a new break stands out from an old one. `since` (e.g. `"1h"`) compares it with the window before. It never changes trust.
 
 `uvx` reuses the version it installed first. To update to the newest release, run `uvx --refresh --from "verilays[mcp]" verilays mcp` once.
 
 The server runs on your machine over stdio, with no port, and opens the action store read-only. A read-only database user is still a good idea.
+
+### Trust per tool
+
+`verilays report` opens with each tool's trust: can you rely on it, judged by its own recent verdicts.
+
+```
+51 of 52 clean across 3 tools: 1 trusted, 1 not trusted, 1 new
+book_appointment  trusted      50/50           50 of the last 50 clean
+cancel_booking    new          1/1, 1 unknown  checked 1 time, needs 50
+issue_refund      not trusted  0/1             mismatch on 3 Dec, action 6b909e47: 1 failure in the last 1, allows 0
+```
+
+The default rule is **no failures in the last 50 counted actions**:
+
+- **trusted**: it has 50 counted actions, and none failed.
+- **not trusted**: at least one of them failed. Once 50 clean actions have followed, it's trusted again.
+- **new**: nothing failed, but it has fewer than 50.
+
+Set a tool's own rule on its decorator, any decorator:
+
+```python
+@verilays.action.postgres("issue_refund", table="orders", lookup_field="order_id",
+                          expected={"status": "REFUNDED"},
+                          trust={"needs": 200, "allowed_failures": 2, "since": "2026-12-07"})
+```
+
+| setting | means | default |
+|---|---|---|
+| `needs` | how many of the newest counted actions the rule looks at | 50 |
+| `allowed_failures` | how many of those may fail; less than `needs` | 0 |
+| `since` | count only from this date or ISO timestamp (UTC unless it says otherwise), for example after you change the prompt or model | all history |
+
+A setting that makes no sense (`needs: "50"`, a misspelled name) logs a warning and the tool is judged by the defaults. It still runs and is still checked.
+
+The rule is saved with each action, so the report and the MCP server read the same one. After you change it, your app uses the new rule at once, and those two catch up with the tool's next action. A store from an older version gets the new column from your app or the worker when it starts or between checks; that takes a database user who owns `verilays_actions`, and until then those two judge by the defaults.
+
+What counts:
+
+| counts as | actions |
+|---|---|
+| clean | `verified`, `verified_late` |
+| failure | `mismatch`, `missing`, `failed`, and any duplicate, even a verified one |
+| unknown (shown, not counted) | `ambiguous`, `expired`, `check_error` |
+| waiting (shown, not counted yet) | `pending`, and a verdict that can still change |
+
+So a failure counts when it's final: a `mismatch` or `missing` shows under "Needs attention" right away, and counts against the tool once its late window ends (twice the deadline). Until then the score says how many are still waiting, as in `50/50, 1 waiting`, so `trusted` next to a number waiting can still change.
+
+Your app can ask too, for example to send refunds to a person while that tool isn't trusted:
+
+```python
+record = verilays.trusted("issue_refund")  # after verilays.init(dsn)
+if not record:                             # true only when trusted
+    ask_a_person(record.reason)
+```
+
+`record.state` is `"trusted"`, `"not_trusted"` or `"new"`, and the record also has the counts and the last failure. The call never raises. If the history can't be read within a second (`timeout="3s"` changes that), the answer is not trusted. It waits for the database on the calling thread, so in async code run it with `asyncio.to_thread`. Verilays never blocks or approves anything itself.
+
+To see it by hand, run the [demo](#demo): its report opens with the trust of each tool, and `create_booking` is not trusted. Then add `trust={"needs": 5, "allowed_failures": 3}` to its decorator in `examples/bookings_demo/__main__.py` and run it again: with three failures allowed, it reads `trusted`, and still does a minute later, when the mismatched booking counts against it too (the missing one is older than the last five).
 
 ## How it works
 
@@ -286,11 +367,11 @@ Everything runs in your infrastructure: the action store is your Postgres, and t
 | `pending` | not found yet; checked again until the deadline |
 | `verified` | the write is there, with the right values |
 | `verified_late` | the write is there with the right values, but was first seen after the deadline, inside the late window (the report and the Langfuse score say how late) |
-| `mismatch` | the write is there, with different values (the report shows the diff) |
+| `mismatch` | the write is there, with different values (the report shows the diff); for a delete tool, the record is still there |
 | `missing` | still not found when the late window ends (twice the deadline) |
 | `ambiguous` | verified, then changed or deleted before the deadline |
 | `failed` | the tool raised; the agent got the same exception |
-| `expired` | the check itself kept failing until the deadline, so we never found out |
+| `expired` | the check kept failing, or couldn't decide (a lookup that matches two rows), until the late window ended, so we never found out |
 | `check_error` | the worker is set up wrong (e.g. a missing `VERILAYS_POSTGRES`); retried when it restarts |
 
 An action with the same `fields_to_compare` values as one inside `duplicate_window` (default `1m`) is listed as a duplicate of it.

@@ -1,12 +1,16 @@
+import contextlib
 import dataclasses
 import datetime
 import functools
 import inspect
 import logging
 import re
+import socket
+import threading
 from collections.abc import Callable
 
 from verilays import store
+from verilays import trust as trust_records
 from verilays.checks import CHECKER_VERSION, by_column, check_with_finder
 from verilays.systems.google_calendar import GoogleCalendarCheck
 from verilays.systems.mysql import MySQLCheck
@@ -19,6 +23,8 @@ log = logging.getLogger(__name__)
 _dsn = None
 
 registry = {}
+# Each decorated tool's trust rule in this process: the default rule when it names none.
+rules = {}
 
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours"}
 
@@ -37,8 +43,54 @@ def init(dsn: str) -> None:
     store.create_table(dsn)
     _dsn = dsn
 
+def trusted(tool_name: str, *, timeout: str = "1s") -> trust_records.TrustRecord:
+    """Can this tool be relied on right now? True when trusted, and .reason says why.
+
+    It never raises. A history that can't be read within timeout (at most 1h) answers not trusted.
+    """
+    try:
+        seconds = min(parse_duration(timeout).total_seconds(), 3600)
+    except (ValueError, OverflowError):
+        return trust_records.unreadable(f"timeout must look like '1s' or '5s', got {timeout!r}")
+    dsn = _dsn
+    if dsn is None:
+        return trust_records.unreadable("verilays.init(dsn) was never called")
+
+    answer, lines = [], []
+    given_up = threading.Event()
+
+    def connected(line):
+        lines.append(line)
+        if given_up.is_set():  # it took so long to connect that nobody is waiting any more
+            raise TimeoutError("connected after the timeout")
+
+    def read():
+        try:
+            # A tool this process doesn't decorate is judged by its saved rule.
+            answer.append(trust_records.read_with_timeout(dsn, tool_name, seconds, rules.get(tool_name),
+                                                          connected))
+        except Exception as e:
+            log.warning("couldn't read the history of %s: %s", tool_name, e)
+
+    # In a thread, so the wait is bounded even while connecting: libpq won't go below 2 seconds there.
+    try:
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(seconds)
+        if reader.is_alive():
+            # A network that went silent would hold the read, in the customer's app, until TCP gives up
+            # hours later. Shutting the socket down ends it now; statement_timeout can't, from the far side.
+            given_up.set()
+            for line in lines:
+                with contextlib.suppress(OSError):
+                    line.shutdown(socket.SHUT_RDWR)
+    except Exception as e:  # e.g. no thread left to start
+        log.warning("couldn't read the history of %s: %s", tool_name, e)
+    return answer[0] if answer else trust_records.unreadable("couldn't read the history")
+
+
 def _record(type, system, arguments, result, deadline, status="pending", error=None, check=None, run_id=None,
-            span_id=None, saved_fields=None):
+            span_id=None, saved_fields=None, trust=None):
     if _dsn is None:
         log.warning("%s not recorded: verilays.init(dsn) was never called", type)
         return
@@ -54,7 +106,7 @@ def _record(type, system, arguments, result, deadline, status="pending", error=N
         result = {lookup: result[lookup]} if isinstance(result, dict) and lookup in result else None
     try:
         store.insert_action(_dsn, type, system, arguments, result, deadline, status=status,
-                            error=error, check=check, run_id=run_id, span_id=span_id)
+                            error=error, check=check, run_id=run_id, span_id=span_id, trust=trust)
     except Exception as e:
         log.warning("insert record error: %s", e)
 
@@ -91,7 +143,7 @@ def _arguments(name, bound, from_state):
 
 def _action(tool_name: str | None = None, *, system: str, verify: Callable | None = None, check: dict | None = None,
            deadline: str = "1m", from_state: bool = False,
-           saved_fields: tuple[str, tuple[str, ...]] | None = None) -> Callable:
+           saved_fields: tuple[str, tuple[str, ...]] | None = None, trust: dict | None = None) -> Callable:
     """With check (saved in the row), the worker needs no app code; without it, verify is required.
 
     tool_name: the function's name when left out; pass it when the agent knows the tool by another name.
@@ -100,6 +152,9 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
 
     from_state: read the checked fields from the first argument (a LangGraph node's state).
     saved_fields: the lookup name and the argument names to keep for a finder-based check.
+
+    trust: {"needs": 100, "allowed_failures": 1, "since": "2026-12-07"}, each optional: the tool is
+    trusted with at most allowed_failures failures in its newest `needs` checked actions since then.
     """
     deadline = parse_duration(deadline)
     if check is None:
@@ -110,6 +165,8 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
     def decorate(fn):
         name = tool_name or fn.__name__
         sig = inspect.signature(fn)
+        rule, saved_rule = _trust_rule(name, trust)
+        rules[name] = rule
         if verify is not None:
             registry[name] = {"system": system, "verify": verify}
 
@@ -124,10 +181,11 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
                     result = await fn(*args, **kwargs)  # the only real difference: await
                 except Exception as e:
                     _record(name, system, arguments, None, deadline, status="failed", error=repr(e),
-                            check=check, run_id=run_id, span_id=span_id, saved_fields=saved_fields)
+                            check=check, run_id=run_id, span_id=span_id, saved_fields=saved_fields,
+                            trust=saved_rule)
                     raise
                 _record(name, system, arguments, result, deadline, check=check, run_id=run_id,
-                        span_id=span_id, saved_fields=saved_fields)
+                        span_id=span_id, saved_fields=saved_fields, trust=saved_rule)
                 return result
         else:
             @functools.wraps(fn)
@@ -140,15 +198,29 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
                     result = fn(*args, **kwargs)
                 except Exception as e:
                     _record(name, system, arguments, None, deadline, status="failed", error=repr(e),
-                            check=check, run_id=run_id, span_id=span_id, saved_fields=saved_fields)
+                            check=check, run_id=run_id, span_id=span_id, saved_fields=saved_fields,
+                            trust=saved_rule)
                     raise
                 _record(name, system, arguments, result, deadline, check=check, run_id=run_id,
-                        span_id=span_id, saved_fields=saved_fields)
+                        span_id=span_id, saved_fields=saved_fields, trust=saved_rule)
                 return result
 
         return wrapper
 
     return decorate
+
+
+def _trust_rule(name, trust):
+    """(the rule the app judges by, what to save with each action)."""
+    if trust is None:
+        return trust_records.Rule(), None
+    # Fail open: a mistake here must not stop the tool or its check.
+    try:
+        rule = trust_records.parse_rule(trust)
+    except Exception as e:
+        log.warning("%s is judged by the default trust rule: %s", name, e)
+        return trust_records.Rule(), None
+    return rule, rule.saved()
 
 
 def _leave_unchecked(fn, tool_name, error):
@@ -160,7 +232,8 @@ def _leave_unchecked(fn, tool_name, error):
 def _postgres(tool_name: str | None = None, *, table: str, db: str | None = None, url_env: str | None = None,
               lookup_field: str | dict, fields_to_compare: list[str] | dict | None = None,
               deadline: str = "1m", duplicate_window: str = "1m", exists: bool = True,
-              expected: dict | None = None, from_state: bool = False) -> Callable:
+              expected: dict | None = None, from_state: bool = False,
+              trust: dict | None = None) -> Callable:
     """The worker reads the database's URL from VERILAYS_POSTGRES and checks the row with pg_row_matches.
 
     db: only when the agent writes to more than one database; db="crm" reads VERILAYS_POSTGRES_CRM instead.
@@ -189,7 +262,7 @@ def _postgres(tool_name: str | None = None, *, table: str, db: str | None = None
         return lambda fn: _leave_unchecked(fn, tool_name, error)
 
     record = _action(tool_name, system="postgres", check=dataclasses.asdict(check), deadline=deadline,
-                     from_state=from_state)
+                     from_state=from_state, trust=trust)
 
     return _require_arguments(record, tool_name, check.fields_to_compare.values(), from_state)
 
@@ -197,7 +270,8 @@ def _postgres(tool_name: str | None = None, *, table: str, db: str | None = None
 def _mysql(tool_name: str | None = None, *, table: str, db: str | None = None, url_env: str | None = None,
            lookup_field: str | dict, fields_to_compare: list[str] | dict | None = None,
            deadline: str = "1m", duplicate_window: str = "1m", exists: bool = True,
-           expected: dict | None = None, from_state: bool = False) -> Callable:
+           expected: dict | None = None, from_state: bool = False,
+           trust: dict | None = None) -> Callable:
     """The worker reads the database's URL from VERILAYS_MYSQL and checks the row with mysql_row_matches.
 
     db: only when the agent writes to more than one database; db="crm" reads VERILAYS_MYSQL_CRM instead.
@@ -226,13 +300,14 @@ def _mysql(tool_name: str | None = None, *, table: str, db: str | None = None, u
         return lambda fn: _leave_unchecked(fn, tool_name, error)
 
     record = _action(tool_name, system="mysql", check=dataclasses.asdict(check), deadline=deadline,
-                     from_state=from_state)
+                     from_state=from_state, trust=trust)
 
     return _require_arguments(record, tool_name, check.fields_to_compare.values(), from_state)
 
 
 def _google_calendar(tool_name: str | None = None, *, calendar: str | None = None, lookup_field: str | None = None,
-                     fields_to_compare: list[str] | dict, deadline: str = "1m", from_state: bool = False) -> Callable:
+                     fields_to_compare: list[str] | dict, deadline: str = "1m", from_state: bool = False,
+                     trust: dict | None = None) -> Callable:
     """The worker reads the calendar's id from VERILAYS_GOOGLE_CALENDAR and checks the event in it.
 
     calendar: only when the agent books into more than one calendar; calendar="support" reads
@@ -253,7 +328,7 @@ def _google_calendar(tool_name: str | None = None, *, calendar: str | None = Non
 
     compared_arguments = tuple(check.fields_to_compare.values())
     record = _action(tool_name, system="google_calendar", check=dataclasses.asdict(check), deadline=deadline,
-                     from_state=from_state, saved_fields=(check.lookup_field, compared_arguments))
+                     from_state=from_state, saved_fields=(check.lookup_field, compared_arguments), trust=trust)
 
     return _require_arguments(record, tool_name, compared_arguments, from_state)
 
@@ -273,7 +348,8 @@ def _require_arguments(record, tool_name, compared_arguments, from_state=False):
 
 def _custom(tool_name: str | None = None, *, find: Callable | None = None,
             lookup_field: str | dict | None = None, fields_to_compare: list[str] | dict | None = None,
-            verify: Callable | None = None, system: str = "custom", deadline: str = "1m") -> Callable:
+            verify: Callable | None = None, system: str = "custom", deadline: str = "1m",
+            trust: dict | None = None) -> Callable:
     """Look up a dict by key in the app and compare fields with the tool's arguments.
 
     lookup_field takes its value from the result first, then the arguments. Use
@@ -281,7 +357,7 @@ def _custom(tool_name: str | None = None, *, find: Callable | None = None,
     Load the module with --app so the worker can call find or verify.
     """
     if find is None and lookup_field is None and fields_to_compare is None:
-        return _action(tool_name, system=system, verify=verify, deadline=deadline)
+        return _action(tool_name, system=system, verify=verify, deadline=deadline, trust=trust)
 
     try:
         if verify is not None or not callable(find):
@@ -305,7 +381,7 @@ def _custom(tool_name: str | None = None, *, find: Callable | None = None,
     [lookup_name] = lookup.values()
     compared_arguments = tuple(compare.values())
     record = _action(tool_name, system=system, verify=check_with_finder(find, lookup_name, compare),
-                     deadline=deadline, saved_fields=(lookup_name, compared_arguments))
+                     deadline=deadline, saved_fields=(lookup_name, compared_arguments), trust=trust)
     return _require_arguments(record, tool_name, compared_arguments)
 
 

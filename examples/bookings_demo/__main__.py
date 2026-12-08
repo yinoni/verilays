@@ -32,6 +32,7 @@ def run(store_dsn, bookings_dsn, deadline="40s", every=3, overwrite_after=8, lat
         c.execute("CREATE TABLE bookings (id serial PRIMARY KEY, room text, start_time time)")
     with psycopg.connect(store_dsn, autocommit=True) as c:
         c.execute("DROP TABLE IF EXISTS verilays_actions")
+        c.execute("DROP TABLE IF EXISTS verilays_trust")
     verilays.init(store_dsn)
     print("Started from empty bookings and verilays_actions tables.\n")
 

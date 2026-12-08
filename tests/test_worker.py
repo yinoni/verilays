@@ -5,6 +5,7 @@ import types
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 import verilays
 from tests.conftest import DSN
@@ -271,6 +272,39 @@ def test_checked_database_connection_refuses_writes(bookings, monkeypatch):
     with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
         connections[DSN].execute("INSERT INTO bookings (room) VALUES (5)")
     connections[DSN].close()
+
+
+def test_the_checked_database_url_keeps_its_own_options(bookings, monkeypatch):
+    bookings.execute("DROP SCHEMA IF EXISTS tenant CASCADE")
+    bookings.execute("CREATE SCHEMA tenant")
+    try:
+        bookings.execute("CREATE TABLE tenant.appointments (id int)")
+        bookings.execute("INSERT INTO tenant.appointments VALUES (7)")
+        monkeypatch.setenv("VERILAYS_POSTGRES", make_conninfo(DSN, options="-c search_path=tenant"))
+
+        @verilays.action.postgres("book_appointment", table="appointments", lookup_field="id")
+        def book_appointment():
+            return {"id": 7}
+
+        book_appointment()
+        run_once()
+
+        assert only_row(bookings)["status"] == "verified"
+    finally:
+        bookings.execute("DROP SCHEMA tenant CASCADE")
+
+
+def test_the_url_cannot_switch_off_read_only(bookings, monkeypatch):
+    url = make_conninfo(DSN, options="-c default_transaction_read_only=off")
+    monkeypatch.setenv("VERILAYS_POSTGRES_BOOKINGS", url)
+    postgres_tool()(room=4, start_time="10:00")
+    connections = {}
+
+    postgres.verify_from_saved(only_row(bookings)["check"], connections)
+
+    with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+        connections[url].execute("INSERT INTO bookings (room) VALUES (5)")
+    connections[url].close()
 
 
 def test_exists_false_is_verified_once_the_row_is_gone_and_mismatch_if_it_stays(bookings, monkeypatch):
@@ -1017,6 +1051,59 @@ def test_mismatch_sends_this_checks_evidence_with_the_diff(bookings, platform):
 
     assert platform[0].sent[0][2] == "mismatch"
     assert platform[0].evidence["diff"] == {"room": {"expected": 4, "got": "9"}}  # the recipe compares as text
+
+
+def two_rows_match(bookings):
+    @verilays.action(tool_name="book_room", system="postgres:bookings", deadline="1m",
+                     verify=pg_row_matches(bookings_conn, "bookings", lookup_field="room", fields_to_compare=[]))
+    def book_room(room):
+        return {"room": room}
+
+    bookings.execute("INSERT INTO bookings (room) VALUES (4), (4)")
+    book_room(4)
+
+
+def test_a_check_that_still_cannot_tell_ends_expired_and_says_why(bookings):
+    two_rows_match(bookings)
+    run_once()
+    created = only_row(bookings)["created_at"]
+
+    run_once(now=created + datetime.timedelta(seconds=90))  # past the deadline, inside the late window
+    inside = only_row(bookings)["status"]
+    run_once(now=created + datetime.timedelta(seconds=121))
+    row = only_row(bookings)
+
+    assert (inside, row["status"]) == ("pending", "expired")
+    assert "couldn't decide" in row["error"] and "'rows': '>1'" in row["error"]
+
+
+def test_a_second_row_appearing_late_does_not_reopen_a_missing_action(bookings):
+    @verilays.action(tool_name="book_room", system="postgres:bookings", deadline="1m",
+                     verify=pg_row_matches(bookings_conn, "bookings", lookup_field="room", fields_to_compare=[]))
+    def book_room(room):
+        return {"room": room}
+
+    book_room(4)
+    created = only_row(bookings)["created_at"]
+    run_once(now=created + datetime.timedelta(seconds=61))
+    assert only_row(bookings)["status"] == "missing"
+    bookings.execute("INSERT INTO bookings (room) VALUES (4), (4)")
+
+    run_once(now=created + datetime.timedelta(seconds=90))
+
+    assert only_row(bookings)["status"] == "missing"
+
+
+@pytest.mark.parametrize("answer", [CheckResult.ambiguous(), CheckResult("no idea")])
+def test_a_custom_check_that_cannot_tell_ends_expired_too(db, answer):
+    @verilays.action("book", system="x", verify=lambda params, result, row: answer)
+    def book():
+        return "done"
+
+    book()
+    run_once(now=only_row(db)["created_at"] + datetime.timedelta(hours=1))
+
+    assert only_row(db)["status"] == "expired"
 
 
 def test_action_postgres_with_url_env_reads_the_agents_own_variable(bookings, monkeypatch):

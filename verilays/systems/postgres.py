@@ -1,9 +1,11 @@
 import contextlib
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import psycopg
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
 from verilays.checks import CheckResult, DatabaseDown, by_column, lookup_value
@@ -89,9 +91,12 @@ def verify_from_saved(saved_check, connections):
         try:
             # autocommit: a failed query (say, a wrong table) must not abort the next row's check.
             # read_only: Postgres refuses writes here even if the URL's user is allowed to write.
+            # options= replaces the URL's own (a search_path, say) and PGOPTIONS, so those go first;
+            # a later setting wins, so ours can't be switched off by them.
+            theirs = conninfo_to_dict(url).get("options") or os.environ.get("PGOPTIONS", "")
+            ours = f"-c statement_timeout={CHECK_TIMEOUT_SECONDS}s -c default_transaction_read_only=on"
             connections[url] = psycopg.connect(
-                url, autocommit=True, connect_timeout=CHECK_TIMEOUT_SECONDS,
-                options=f"-c statement_timeout={CHECK_TIMEOUT_SECONDS}s -c default_transaction_read_only=on")
+                url, autocommit=True, connect_timeout=CHECK_TIMEOUT_SECONDS, options=f"{theirs} {ours}".strip())
         except psycopg.OperationalError:
             connections[url] = None
             raise

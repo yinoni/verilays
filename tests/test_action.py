@@ -1,11 +1,16 @@
 import asyncio
+import contextlib
 import dataclasses
 import datetime
+import socket
+import time
 
+import psycopg
 import pytest
 
 import verilays
 from tests.conftest import DSN
+from verilays import store
 
 
 def never_checked(params, result, ctx):
@@ -24,10 +29,11 @@ def test_init_creates_table_with_every_spec_column_and_is_idempotent(db):
     assert set(columns) == {
         "action_id", "run_id", "span_id", "action_type", "system", "entity_key", "params", "result",
         "error", "status", "evidence", "check", "checker_version", "duplicate_of", "attempts", "next_check_at",
-        "deadline_at", "notified", "otel_exported", "created_at", "updated_at",
+        "deadline_at", "notified", "otel_exported", "created_at", "updated_at", "trust",
     }
     assert columns["run_id"] == columns["span_id"] == columns["duplicate_of"] == columns["check"] == "YES"
     assert columns["checker_version"] == "YES"  # rows with no verdict yet keep NULL
+    assert columns["trust"] == "YES"  # a tool with no rule keeps NULL
 
 
 def test_wrapped_tool_returns_result_unchanged_and_records_one_pending_row(db):
@@ -353,3 +359,57 @@ def test_langgraph_node_with_an_unknown_state_still_runs_and_is_not_recorded(db)
 
     assert refund_node("not a state") == {"id": 1}
     assert db.execute("SELECT count(*) AS n FROM verilays_actions").fetchone()["n"] == 0
+
+
+@contextlib.contextmanager
+def holding(lock_mode):
+    """Another session in the middle of using the action table."""
+    with psycopg.connect(DSN) as other:
+        other.execute(f"LOCK TABLE verilays_actions IN {lock_mode} MODE")
+        yield
+        other.rollback()
+
+
+@pytest.mark.parametrize("lock_mode", ["ACCESS SHARE", "ROW EXCLUSIVE"])  # a long query, a worker mid-batch
+def test_init_on_an_up_to_date_store_waits_for_nobody(db, caplog, lock_mode):
+    with holding(lock_mode):
+        started = time.monotonic()
+        verilays.init(DSN)
+
+    assert time.monotonic() - started < 1
+    assert "failed to create" not in caplog.text
+
+
+def test_init_gives_up_on_a_busy_table_instead_of_hanging_the_app(db, caplog):
+    db.execute("ALTER TABLE verilays_actions DROP COLUMN trust")  # an upgrade that needs the lock
+
+    with holding("ACCESS SHARE"):
+        started = time.monotonic()
+        verilays.init(DSN)
+
+    assert time.monotonic() - started < 5
+    assert "failed to create verilays tables" in caplog.text
+
+    verilays.init(DSN)  # the next start finds the table free
+
+    assert db.execute("SELECT to_jsonb(1) FROM information_schema.columns"
+                      " WHERE table_name = 'verilays_actions' AND column_name = 'trust'").fetchone()
+
+
+def test_init_adds_the_export_column_to_a_store_from_before_the_export(db):
+    db.execute("ALTER TABLE verilays_actions DROP COLUMN otel_exported")
+
+    verilays.init(DSN)
+
+    assert db.execute("SELECT 1 AS here FROM information_schema.columns"
+                      " WHERE table_name = 'verilays_actions' AND column_name = 'otel_exported'").fetchone()
+
+
+def test_init_does_not_hang_on_a_store_that_never_answers():
+    with socket.socket() as silent:  # accepts connections, never answers
+        silent.bind(("127.0.0.1", 0))
+        silent.listen()
+        started = time.monotonic()
+        store.create_table(f"postgresql://x:y@127.0.0.1:{silent.getsockname()[1]}/z")
+
+    assert time.monotonic() - started < 10

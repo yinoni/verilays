@@ -29,6 +29,11 @@ def report(monkeypatch):
     return result.output
 
 
+def count_table(output):
+    """The lines after the trust section: the count table, then Needs attention."""
+    return output.split("\n\n", 1)[1].splitlines()
+
+
 def test_count_table_has_one_row_per_tool_and_one_column_per_status(db, monkeypatch):
     seed(db, "create_booking", "verified")
     seed(db, "create_booking", "verified")
@@ -37,7 +42,7 @@ def test_count_table_has_one_row_per_tool_and_one_column_per_status(db, monkeypa
 
     out = report(monkeypatch)
 
-    assert out.splitlines()[:3] == [
+    assert count_table(out)[:3] == [
         "                verified  pending  mismatch",
         "create_booking         2        0         1",
         "send_email             0        1         0",
@@ -50,7 +55,7 @@ def test_a_status_the_report_does_not_know_still_gets_a_column(db, monkeypatch):
 
     out = report(monkeypatch)
 
-    assert out.splitlines()[:2] == ["                verified  on_hold",
+    assert count_table(out)[:2] == ["                verified  on_hold",
                                     "create_booking         1        1"]
 
 
