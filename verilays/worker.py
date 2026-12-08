@@ -126,10 +126,12 @@ def run_once(now=None):
                         " ORDER BY created_at, action_id LIMIT %s FOR UPDATE SKIP LOCKED",
                         (now, now, *after, BATCH_SIZE),
                     ).fetchall()
+                    sealed = _sealed(conn, rows)
                     # shortcut: one query per row; batch per table (WHERE id = ANY(...))
                     # when pending rows reach the thousands.
                     for row in rows:
-                        _check_row(conn, row, now, connections, platforms)
+                        if row["action_id"] not in sealed:
+                            _check_row(conn, row, now, connections, platforms)
                 if len(rows) < BATCH_SIZE:
                     break
                 last = rows[-1]
@@ -155,6 +157,23 @@ def run_once(now=None):
             _flush(platform)
         if exporter:
             exporter.shutdown()
+
+
+def _sealed(conn, rows):
+    """The ids among rows whose verdict is already in the chain, so it is settled and not checked again.
+
+    That happens when another worker, or a pass that started later, sealed it while this pass still
+    counted its deadline as ahead. A row set back to pending is checked again.
+    """
+    ids = [row["action_id"] for row in rows if row["status"] != "pending"]
+    if not ids:
+        return set()
+    try:
+        with conn.transaction():
+            return chain.sealed_among(conn, ids)
+    except psycopg.Error as e:  # no chain table: nothing is sealed, and checks go on
+        log.warning("couldn't read the chain: %r", e)
+        return set()
 
 
 def _check_row(conn, row, now, connections, platforms=()):

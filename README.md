@@ -347,7 +347,7 @@ verilays verify proof.json --head <a fingerprint they received earlier>
 
 `verify` prints the verdict (tool, status, what was looked up, when it became final, which version checked it) and exits 1 with `NOT VERIFIED`, naming the entry, if anything was changed, is missing or is out of order.
 
-- **What the hash covers:** the action id, tool, system, status, evidence, checker version, duplicate, when it became final, its place in the chain and the previous hash. Hashed as JSON with sorted keys, no spaces, UTF-8.
+- **What the hash covers:** the action id, tool, system, status, evidence, checker version, duplicate, when it became final, its place in the chain and the previous hash. Each entry's content is a JSON text, and the hash is the SHA-256 of exactly that text in UTF-8; the proof file carries the text as it is.
 - **When it's sealed:** `verified` once its deadline passes, `mismatch` and `missing` when the late window ends, `verified_late`, `ambiguous`, `expired` and `failed` on the next pass. Verdicts already final when you upgrade are sealed on the first pass, oldest first.
 - **The head** is the newest entry's hash (`verilays proof` prints it). Without one received earlier, a proof only shows that it agrees with itself: whoever holds the database could rebuild the whole chain. From the moment someone holds a head, anything sealed under it can't change without `--head` failing.
 - **What it doesn't prove:** that the check itself was honest. You run the worker.

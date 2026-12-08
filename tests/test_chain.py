@@ -3,11 +3,13 @@
 """
 import json
 
+import psycopg
 from click.testing import CliRunner
 
 from tests.conftest import DSN
 from tests.test_webhook import webhook  # noqa: F401 - a fixture
 from tests.test_worker import SECOND, book_tool, late_deadline, only_row
+from verilays import chain
 from verilays.cli import main
 from verilays.worker import run_once
 
@@ -38,6 +40,10 @@ def book_and_seal(db, times=1):
     run_once()
     run_once(now=actions(db)[-1]["deadline_at"])
     return actions(db)
+
+
+def contents(proof):
+    return [json.loads(entry["content"]) for entry in proof["entries"]]
 
 
 def head_of(path):
@@ -95,7 +101,8 @@ def test_a_tool_that_raised_is_sealed_on_the_next_pass(db, tmp_path):
     assert "Failed: the tool raised an error" in result.output
 
 
-def test_verdicts_already_final_are_sealed_oldest_first(bookings, tmp_path):
+def test_verdicts_already_final_are_sealed_oldest_first(bookings, tmp_path, monkeypatch):
+    monkeypatch.setattr(chain, "BATCH_SIZE", 2)  # three verdicts, so more than one batch
     # A store from before the chain existed: the verdicts are final and the table isn't there.
     for room in range(3):
         book_tool()(room=room, start_time="10:00")
@@ -106,8 +113,8 @@ def test_verdicts_already_final_are_sealed_oldest_first(bookings, tmp_path):
     run_once(now=rows[-1]["deadline_at"])
     proof = json.loads(make_proof(tmp_path, rows[0]["action_id"]).read_text())
 
-    assert [entry["content"]["action_id"] for entry in proof["entries"]] == [str(row["action_id"]) for row in rows]
-    assert [entry["content"]["seq"] for entry in proof["entries"]] == [1, 2, 3]
+    assert [content["action_id"] for content in contents(proof)] == [str(row["action_id"]) for row in rows]
+    assert [content["seq"] for content in contents(proof)] == [1, 2, 3]
 
 
 def test_a_proof_starts_at_its_action_and_reaches_the_head(bookings, tmp_path):
@@ -117,7 +124,7 @@ def test_a_proof_starts_at_its_action_and_reaches_the_head(bookings, tmp_path):
     second = make_proof(tmp_path, rows[1]["action_id"])
     proof = json.loads(second.read_text())
 
-    assert [entry["content"]["seq"] for entry in proof["entries"]] == [2, 3]
+    assert [content["seq"] for content in contents(proof)] == [2, 3]
     assert proof["previous_hash"] == first["entries"][0]["hash"]
     assert proof["entries"][-1]["hash"] == first["entries"][-1]["hash"]
     assert verify(second).exit_code == 0
@@ -190,6 +197,30 @@ def test_a_sealing_error_leaves_checks_and_failure_messages_running(bookings, we
     bookings.execute("ALTER TABLE verilays_chain DROP CONSTRAINT refuses_all")
     run_once(now=late_deadline(row) + SECOND)
 
+    assert verify(make_proof(tmp_path, row["action_id"])).exit_code == 0
+
+
+def test_a_worker_with_an_earlier_clock_leaves_a_sealed_verdict_alone(bookings):
+    rows = book_and_seal(bookings)
+    bookings.execute("DELETE FROM bookings")  # a check would now call it ambiguous
+
+    run_once(now=rows[0]["deadline_at"] - SECOND)
+
+    assert only_row(bookings)["status"] == "verified"
+
+
+def test_a_verdict_another_worker_is_checking_is_sealed_only_once_it_lets_go(bookings, tmp_path):
+    book_tool()(room=4, start_time="10:00")
+    run_once()
+    row = only_row(bookings)
+
+    with psycopg.connect(DSN) as other:
+        other.execute("SELECT * FROM verilays_actions FOR UPDATE")
+        run_once(now=row["deadline_at"])
+        held = cli("proof", str(row["action_id"]), "--out", str(tmp_path / "held.json"))
+    run_once(now=row["deadline_at"])
+
+    assert "isn't sealed yet" in held.output
     assert verify(make_proof(tmp_path, row["action_id"])).exit_code == 0
 
 

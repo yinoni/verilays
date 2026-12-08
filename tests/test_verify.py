@@ -15,7 +15,7 @@ from verilays.chain import digest
 from verilays.cli import main
 
 PROOF = Path(__file__).parent / "fixtures" / "proof_v1.json"
-HEAD = "c27e20540a281cde556924d3d78a423ff3b1184bbd8009cf1ebbf519686d5ba7"
+HEAD = "8d4401951fd74677457e652827c113782e107442398b08584ba7cc9cd2a5bee0"
 
 
 @pytest.fixture(autouse=True)
@@ -35,9 +35,26 @@ def verify(tmp_path, built, *args):
     return CliRunner().invoke(main, ["verify", str(path), *args])
 
 
-def resealed(entry):
+def edit(entry, change):
+    """Change what an entry says, leaving its hash as it was."""
+    content = json.loads(entry["content"])
+    change(content)
+    entry["content"] = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def forge(entry, change):
     """A forger's edit: the entry's hash matches its content again."""
+    edit(entry, change)
     entry["hash"] = digest(entry["content"])
+
+
+def appended(built, **changes):
+    """A hand-made entry after the last one, linked and hashed like a real one."""
+    last = built["entries"][-1]
+    entry = {"content": built["entries"][0]["content"], "hash": ""}
+    forge(entry, lambda content: content.update(
+        {"seq": json.loads(last["content"])["seq"] + 1, "prev_hash": last["hash"], **changes}))
+    built["entries"].append(entry)
 
 
 def test_a_proof_made_with_format_1_still_verifies(tmp_path):
@@ -51,11 +68,11 @@ def test_a_proof_made_with_format_1_still_verifies(tmp_path):
 
 
 def changed_status(built):
-    built["entries"][0]["content"]["status"] = "missing"
+    edit(built["entries"][0], lambda content: content.update(status="missing"))
 
 
 def changed_evidence(built):
-    built["entries"][2]["content"]["evidence"]["diff"]["time"]["got"] = "14:00"
+    edit(built["entries"][2], lambda content: content["evidence"]["diff"]["time"].update(got="14:00"))
 
 
 def swapped_order(built):
@@ -68,17 +85,27 @@ def missing_middle(built):
 
 
 def another_client(built):
-    built["entries"][1]["content"]["client"] = "clinic-b"
-    resealed(built["entries"][1])
+    forge(built["entries"][1], lambda content: content.update(client="clinic-b"))
 
 
 def forged_middle(built):
-    built["entries"][1]["content"]["status"] = "mismatch"
-    resealed(built["entries"][1])
+    forge(built["entries"][1], lambda content: content.update(status="mismatch"))
 
 
 def first_removed(built):
     del built["entries"][0]
+
+
+def unreadable(built):
+    built["entries"][1]["content"] = "{"
+
+
+def second_verdict(built):
+    appended(built, status="mismatch")
+
+
+def unknown_kind(built):
+    appended(built, kind="correction")
 
 
 @pytest.mark.parametrize("broken, reason", [
@@ -89,6 +116,9 @@ def first_removed(built):
     (another_client, "entry 2 belongs to another client"),
     (forged_middle, "entry 3 doesn't follow the one before it"),
     (first_removed, "entry 2 doesn't follow the one before it"),
+    (unreadable, "entry 2 was changed after it was sealed"),
+    (second_verdict, "entry 4 is a second verdict for one action"),
+    (unknown_kind, "entry 4 is of a kind this verilays doesn't know"),
 ])
 def test_a_broken_copy_fails_naming_the_entry_and_why(tmp_path, broken, reason):
     built = proof()
@@ -112,19 +142,29 @@ def test_a_chain_resealed_from_start_to_end_is_caught_only_by_a_head_held_before
     built = proof()
     previous = built["previous_hash"]
     for entry in built["entries"]:
-        entry["content"]["status"] = "verified"
-        entry["content"]["prev_hash"] = previous
-        resealed(entry)
+        forge(entry, lambda content: content.update(status="verified", prev_hash=previous))
         previous = entry["hash"]
 
     assert verify(tmp_path, built).exit_code == 0
     assert verify(tmp_path, built, "--head", HEAD).exit_code == 1
 
 
+def test_an_entry_added_after_the_head_you_hold_is_not_vouched_for_by_it(tmp_path):
+    built = proof()
+    appended(built, kind="recheck", status="mismatch", replaces=1)
+
+    result = verify(tmp_path, built, "--head", HEAD)
+
+    assert result.exit_code == 0, result.output
+    before, recheck = result.output.split("Checked again (entry 4)")
+    assert "added after the head you gave" in recheck
+    assert "added after" not in before
+
+
 def test_a_head_from_before_the_verdict_says_it_does_not_cover_it(tmp_path):
     built = proof()
     later = copy.deepcopy(built)
-    later["action_id"] = later["entries"][1]["content"]["action_id"]
+    later["action_id"] = json.loads(later["entries"][1]["content"])["action_id"]
     later["previous_hash"] = later["entries"][0]["hash"]
     del later["entries"][0]
 
@@ -144,16 +184,17 @@ def test_a_shortened_head_is_asked_for_in_full(tmp_path):
 def test_text_in_the_file_cannot_add_lines_to_the_answer(tmp_path):
     built = proof()
     entry = built["entries"][0]
-    entry["content"]["tool"] = "book\nIntact: forged\x1b[2J"
-    entry["content"]["evidence"] = {"note": "x\nHead: forged"}
-    resealed(entry)
+    forge(entry, lambda content: content.update(
+        tool="book\nIntact: forged\x1b[2J", status="verified\nThis verdict is sealed",
+        evidence={"note": "x\nHead: forged"}))
     built["entries"] = [entry]
 
     result = verify(tmp_path, built)
 
     assert result.exit_code == 0, result.output
     assert "\x1b" not in result.output
-    assert not any(line.startswith(("Intact: forged", "Head: forged")) for line in result.output.splitlines())
+    assert not any(line.startswith(("Intact: forged", "Head: forged", "This verdict is sealed"))
+                   for line in result.output.splitlines())
     assert "book\\nIntact: forged" in result.output
 
 
