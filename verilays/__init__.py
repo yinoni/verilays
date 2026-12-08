@@ -68,13 +68,45 @@ def _usable(name):
     return True
 
 
-@contextlib.contextmanager
-def client(name: str):
+class client:
     """Actions recorded inside `with verilays.client("clinic-a"):` belong to that client, and are sealed
-    into that client's own chain. It follows async code, and the innermost block wins.
+    into that client's own chain. It follows async code, and the innermost block wins. It also decorates
+    a function or an async function, for the length of each call.
 
     A name that isn't a non-empty str of at most 200 characters records no client, with a warning.
     """
+
+    def __init__(self, name: str):
+        self._name = name
+
+    def __enter__(self):
+        self._block = _client_block(self._name)
+        return self._block.__enter__()
+
+    def __exit__(self, *error):
+        return self._block.__exit__(*error)
+
+    def __call__(self, fn):
+        if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
+            log.warning("%s is a generator, so verilays.client(...) can't follow it: open the block inside it,"
+                        " around the tool call", fn.__name__)
+            return fn
+        # A block of its own for each call, so calls running side by side don't share one.
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def wrapper(*args, **kwargs):
+                with _client_block(self._name):
+                    return await fn(*args, **kwargs)
+        else:
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                with _client_block(self._name):
+                    return fn(*args, **kwargs)
+        return wrapper
+
+
+@contextlib.contextmanager
+def _client_block(name):
     if not _usable(name):
         # Fail open: the tool still runs and is checked, in the default chain.
         log.warning("actions here are recorded with no client: its name must be a str of 1 to %d characters,"
@@ -294,6 +326,26 @@ def _describe_outcome(outcome):
     return line
 
 
+def _client_of(tool_name, arguments, client_from):
+    """The client of this call: the one whose block it runs in, or the one its client_from argument names,
+    which work moved to a thread or resumed after a restart still has. When the two differ, one of them is
+    wrong and the action goes to neither: in the wrong client's chain, that client's proof would show it.
+    """
+    in_block = _client.get()
+    if client_from is None or arguments is None:
+        return in_block
+    named = arguments.get(client_from)
+    if not _usable(named):
+        log.warning("%s: its %r argument doesn't name a client: a str of 1 to %d characters, got %.80r",
+                    tool_name, client_from, _MAX_CLIENT_LENGTH, named)
+        return in_block
+    if in_block is not None and named != in_block:
+        log.warning("%s recorded with no client: it ran for %r, but its %r argument says %r",
+                    tool_name, in_block, client_from, named)
+        return None
+    return named
+
+
 def _current_trace_ids():
     """The caller's OTel/Langfuse (trace id, span id), or (None, None) when the tool runs outside a trace.
 
@@ -328,7 +380,7 @@ def _arguments(name, bound, from_state):
 def _action(tool_name: str | None = None, *, system: str, verify: Callable | None = None, check: dict | None = None,
            deadline: str = "1m", from_state: bool = False,
            saved_fields: tuple[str, tuple[str, ...]] | None = None, trust: dict | None = None,
-           check_now: bool = False) -> Callable:
+           check_now: bool = False, client_from: str | None = None) -> Callable:
     """With check (saved in the row), the worker needs no app code; without it, verify is required.
 
     tool_name: the function's name when left out; pass it when the agent knows the tool by another name.
@@ -342,6 +394,9 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
     trusted with at most allowed_failures failures in its newest `needs` checked actions since then.
     check_now: also check the write right after the tool returns, for the run's note to the LLM (see _check_now).
     The tool's return value doesn't change.
+
+    client_from: the argument (with from_state, the state field) that names the client, for calls that no
+    verilays.client block reaches. Use one your code fills in, never one the model chooses.
     """
     deadline = parse_duration(deadline)
     if check is None:
@@ -352,6 +407,9 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
     def decorate(fn):
         name = tool_name or fn.__name__
         sig = inspect.signature(fn)
+        if client_from is not None and not from_state and client_from not in sig.parameters:
+            return _leave_unchecked(fn, tool_name,
+                                    f"client_from names {client_from!r}, which {fn.__name__} doesn't take")
         rule, saved_rule = _trust_rule(name, trust)
         rules[name] = rule
         if verify is not None:
@@ -361,10 +419,10 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
             @functools.wraps(fn)
             async def wrapper(*args, **kwargs):
                 run_id, span_id = _current_trace_ids()
-                of_client = _client.get()
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
                 arguments = _arguments(name, bound, from_state)
+                of_client = _client_of(name, arguments, client_from)
                 try:
                     result = await fn(*args, **kwargs)  # the only real difference: await
                 except Exception as e:
@@ -382,10 +440,10 @@ def _action(tool_name: str | None = None, *, system: str, verify: Callable | Non
             @functools.wraps(fn)
             def wrapper(*args, **kwargs):
                 run_id, span_id = _current_trace_ids()
-                of_client = _client.get()
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
                 arguments = _arguments(name, bound, from_state)
+                of_client = _client_of(name, arguments, client_from)
                 try:
                     result = fn(*args, **kwargs)
                 except Exception as e:
@@ -427,7 +485,8 @@ def _postgres(tool_name: str | None = None, *, table: str, db: str | None = None
               lookup_field: str | dict, fields_to_compare: list[str] | dict | None = None,
               deadline: str = "1m", duplicate_window: str = "1m", exists: bool = True,
               expected: dict | None = None, from_state: bool = False,
-              trust: dict | None = None, check_now: bool = False) -> Callable:
+              trust: dict | None = None, check_now: bool = False,
+              client_from: str | None = None) -> Callable:
     """The worker reads the database's URL from VERILAYS_POSTGRES and checks the row with pg_row_matches.
 
     db: only when the agent writes to more than one database; db="crm" reads VERILAYS_POSTGRES_CRM instead.
@@ -458,7 +517,7 @@ def _postgres(tool_name: str | None = None, *, table: str, db: str | None = None
 
     record = _action(tool_name, system="postgres", check=dataclasses.asdict(check), deadline=deadline,
                      from_state=from_state, trust=trust,
-                     check_now=check_now)
+                     check_now=check_now, client_from=client_from)
 
     return _require_arguments(record, tool_name, check.fields_to_compare.values(), from_state)
 
@@ -467,7 +526,8 @@ def _mysql(tool_name: str | None = None, *, table: str, db: str | None = None, u
            lookup_field: str | dict, fields_to_compare: list[str] | dict | None = None,
            deadline: str = "1m", duplicate_window: str = "1m", exists: bool = True,
            expected: dict | None = None, from_state: bool = False,
-           trust: dict | None = None, check_now: bool = False) -> Callable:
+           trust: dict | None = None, check_now: bool = False,
+           client_from: str | None = None) -> Callable:
     """The worker reads the database's URL from VERILAYS_MYSQL and checks the row with mysql_row_matches.
 
     db: only when the agent writes to more than one database; db="crm" reads VERILAYS_MYSQL_CRM instead.
@@ -498,14 +558,15 @@ def _mysql(tool_name: str | None = None, *, table: str, db: str | None = None, u
 
     record = _action(tool_name, system="mysql", check=dataclasses.asdict(check), deadline=deadline,
                      from_state=from_state, trust=trust,
-                     check_now=check_now)
+                     check_now=check_now, client_from=client_from)
 
     return _require_arguments(record, tool_name, check.fields_to_compare.values(), from_state)
 
 
 def _google_calendar(tool_name: str | None = None, *, calendar: str | None = None, lookup_field: str | None = None,
                      fields_to_compare: list[str] | dict, deadline: str = "1m", from_state: bool = False,
-                     trust: dict | None = None, check_now: bool = False) -> Callable:
+                     trust: dict | None = None, check_now: bool = False,
+                     client_from: str | None = None) -> Callable:
     """The worker reads the calendar's id from VERILAYS_GOOGLE_CALENDAR and checks the event in it.
 
     calendar: only when the agent books into more than one calendar; calendar="support" reads
@@ -528,7 +589,7 @@ def _google_calendar(tool_name: str | None = None, *, calendar: str | None = Non
     compared_arguments = tuple(check.fields_to_compare.values())
     record = _action(tool_name, system="google_calendar", check=dataclasses.asdict(check), deadline=deadline,
                      from_state=from_state, saved_fields=(check.lookup_field, compared_arguments), trust=trust,
-                     check_now=check_now)
+                     check_now=check_now, client_from=client_from)
 
     return _require_arguments(record, tool_name, compared_arguments, from_state)
 
@@ -549,7 +610,8 @@ def _require_arguments(record, tool_name, compared_arguments, from_state=False):
 def _custom(tool_name: str | None = None, *, find: Callable | None = None,
             lookup_field: str | dict | None = None, fields_to_compare: list[str] | dict | None = None,
             verify: Callable | None = None, system: str = "custom", deadline: str = "1m",
-            trust: dict | None = None, check_now: bool = False) -> Callable:
+            trust: dict | None = None, check_now: bool = False,
+            client_from: str | None = None) -> Callable:
     """Look up a dict by key in the app and compare fields with the tool's arguments.
 
     lookup_field takes its value from the result first, then the arguments. Use
@@ -559,7 +621,7 @@ def _custom(tool_name: str | None = None, *, find: Callable | None = None,
     """
     if find is None and lookup_field is None and fields_to_compare is None:
         return _action(tool_name, system=system, verify=verify, deadline=deadline, trust=trust,
-                       check_now=check_now)
+                       check_now=check_now, client_from=client_from)
 
     try:
         if verify is not None or not callable(find):
@@ -584,7 +646,7 @@ def _custom(tool_name: str | None = None, *, find: Callable | None = None,
     compared_arguments = tuple(compare.values())
     record = _action(tool_name, system=system, verify=check_with_finder(find, lookup_name, compare),
                      deadline=deadline, saved_fields=(lookup_name, compared_arguments), trust=trust,
-                     check_now=check_now)
+                     check_now=check_now, client_from=client_from)
     return _require_arguments(record, tool_name, compared_arguments)
 
 

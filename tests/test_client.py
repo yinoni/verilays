@@ -268,3 +268,75 @@ def test_two_workers_sealing_at_once_leave_one_unbroken_chain(bookings, tmp_path
     path = make_proof(tmp_path, first["action_id"])
     assert [c["seq"] for c in contents(json.loads(path.read_text()))] == [1, 2]
     assert verify(path).exit_code == 0
+
+
+def test_the_decorator_form_follows_an_async_function(db):
+    @verilays.action("send", system="test", verify=lambda p, r, c: None)
+    async def send():
+        pass
+
+    @verilays.client("clinic-a")
+    async def handle():
+        await asyncio.sleep(0)
+        await send()
+
+    @verilays.client("clinic-b")
+    def handle_sync():
+        asyncio.run(send())
+
+    asyncio.run(handle())
+    handle_sync()
+    asyncio.run(send())
+
+    assert clients(db) == ["clinic-a", "clinic-b", None]
+    assert asyncio.iscoroutinefunction(handle)
+
+
+def booking_for_customer(**settings):
+    @verilays.action.postgres("book", table="bookings", lookup_field="id", client_from="customer", **settings)
+    def book(id, customer):
+        return {"id": id}
+
+    return book
+
+
+def test_client_from_names_the_client_where_no_block_reaches(bookings):
+    book = booking_for_customer()
+
+    thread = threading.Thread(target=book, args=(1, "clinic-a"))
+    with verilays.client("clinic-a"):
+        thread.start()
+    thread.join()
+    with verilays.client("clinic-b"):
+        book(2, "clinic-b")
+
+    assert clients(bookings) == ["clinic-a", "clinic-b"]
+    assert [row["params"] for row in actions(bookings)] == [{"id": 1}, {"id": 2}]  # the name isn't saved twice
+
+
+def test_an_argument_that_disagrees_with_the_block_gives_the_action_to_neither(bookings, caplog):
+    with verilays.client("clinic-a"):
+        booking_for_customer()(1, "clinic-b")
+
+    assert clients(bookings) == [None]
+    assert "recorded with no client" in caplog.text
+
+
+def test_client_from_reads_a_langgraph_nodes_state(bookings):
+    @verilays.langgraph.postgres("book", table="bookings", lookup_field="id", client_from="customer")
+    def book(state):
+        return {}
+
+    book({"id": 1, "customer": "clinic-a"})
+
+    assert clients(bookings) == ["clinic-a"]
+
+
+def test_client_from_a_missing_argument_leaves_the_tool_unchecked(db, caplog):
+    @verilays.action("send", system="test", verify=lambda p, r, c: None, client_from="custmer")
+    def send(customer):
+        return customer
+
+    assert send("clinic-a") == "clinic-a"
+    assert actions(db) == []
+    assert "custmer" in caplog.text

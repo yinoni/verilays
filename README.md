@@ -397,8 +397,9 @@ with verilays.client("clinic-a"):
 
 Every action recorded inside the block belongs to that client and is sealed into that client's own chain, numbered from 1, so Clinic A's proof holds nothing about Clinic B. A duplicate is only ever of the same client's earlier call. Calls with no client share the default chain, so with one client you change nothing.
 
-- The block follows async code, and the innermost one wins.
-- It doesn't follow work you hand to a thread, a job queue or another process. Open the block there, around the code that calls the tool.
+- The block follows async code, and the innermost one wins. `@verilays.client("clinic-a")` also works on a function or an async function.
+- It doesn't follow work you hand to a thread, a job queue or another process, or a job your framework finishes after a restart (DBOS resuming a workflow after a crash, say). Open the block there, or name the argument that carries the client: `@verilays.action.postgres(..., client_from="customer")` (with `verilays.langgraph`, a state field). The name isn't saved with the other arguments.
+- Give `client_from` an argument your code fills in, never one the model chooses: a wrong name puts the action in another client's chain. When the block and the argument disagree, the action is recorded for neither, with a warning.
 - Don't `yield` inside the block: in a generator (a streamed response, say) the name can be lost, or reach the code reading it.
 - A name that isn't a string of 1 to 200 characters is recorded as no client, with a warning. The tool still runs. Pass `str(tenant_id)` if your ids are numbers or UUIDs.
 - An action's client is set when it's recorded, so verdicts from before you added the block stay in the default chain. A proof from that chain holds every later verdict with no client, so don't hand it to a client; `verilays proof` reminds you.
