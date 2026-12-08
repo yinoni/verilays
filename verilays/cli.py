@@ -13,6 +13,7 @@ import click
 import verilays
 from verilays.chain import default_chain_warning, ProofError, build_proof, verify as verify_proof
 from verilays.mcp import serve
+from verilays.store import plain_postgres_url
 from verilays.report import report as build_report
 from verilays.worker import retry_check_errors, run_every, run_once
 
@@ -86,7 +87,8 @@ def report():
     """Print action counts per tool and status, then every action that needs attention."""
     if "VERILAYS_DSN" not in os.environ:
         raise click.ClickException("no DSN: set VERILAYS_DSN to the action store's URL")
-    click.echo(build_report(os.environ["VERILAYS_DSN"]))
+    dsn = plain_postgres_url(os.environ["VERILAYS_DSN"])
+    click.echo(build_report(dsn))
 
 
 @main.command()
@@ -135,7 +137,8 @@ def mcp_server():
         import mcp  # noqa: F401
     except ImportError:
         raise click.ClickException("the MCP server needs the mcp extra: pip install \"verilays[mcp]\"")
-    serve(os.environ["VERILAYS_DSN"])
+    dsn = plain_postgres_url(os.environ["VERILAYS_DSN"])
+    serve(dsn)
 
 
 @main.command()

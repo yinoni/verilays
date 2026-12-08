@@ -1,5 +1,7 @@
 import datetime
 import json
+import re
+from enum import Enum
 from functools import partial
 import logging
 
@@ -8,6 +10,15 @@ from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 
 log = logging.getLogger(__name__)
+
+
+def plain_postgres_url(url):
+    """postgresql+psycopg://… (SQLAlchemy's form, any driver) → postgresql://…, the form libpq reads.
+
+    Any other URL comes back unchanged.
+    """
+    return re.sub(r"^postgres(ql)?\+\w+://", "postgresql://", url)
+
 
 CREATE_TABLE = """
 CREATE TABLE IF NOT EXISTS verilays_actions (
@@ -130,8 +141,16 @@ ADD_OTEL_EXPORTED = """
 ALTER TABLE verilays_actions ADD COLUMN IF NOT EXISTS otel_exported boolean NOT NULL DEFAULT false
 """
 
-# Non-JSON values (dates, Decimals, ...) are stored as their str().
-_jsonb = partial(Jsonb, dumps=partial(json.dumps, default=str))
+
+def _json_default(value):
+    """A value json can't write: an Enum as its value, what the tool writes to the column;
+    anything else (dates, Decimals, ...) as its str()."""
+    if isinstance(value, Enum):
+        return value.value
+    return str(value)
+
+
+_jsonb = partial(Jsonb, dumps=partial(json.dumps, default=_json_default))
 
 
 # What a store may be missing, by the name the column or index has once it is there.
