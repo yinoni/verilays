@@ -50,6 +50,8 @@ def describe(status, evidence):
                 expected = values.get("expected")
                 got = values.get("got")
                 lines.append(f"{field}: expected {expected}, got {got}")
+        elif name == "differed" and isinstance(value, list):  # sealed evidence: the names, without the values
+            lines.extend(f"{field}: differed from what was expected" for field in value)
         elif name == "late_by_seconds":
             lines.append(f"First seen {_duration(value)} after the deadline")
         elif name == "still_exists":
