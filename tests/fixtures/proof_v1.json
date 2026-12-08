@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "action_id": "c2e82ab4-c0b0-42e0-b0fe-6c6fdec530e3",
+  "client": null,
+  "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "entries": [
+    {
+      "content": "{\"action_id\":\"c2e82ab4-c0b0-42e0-b0fe-6c6fdec530e3\",\"checker_version\":\"0.0.8\",\"client\":null,\"duplicate_of\":null,\"evidence\":{\"key\":{\"id\":412},\"patient\":\"Dana Cohen / דנה\"},\"final_at\":\"2026-12-08T16:05:21.533225+00:00\",\"kind\":\"verdict\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"replaces\":null,\"seq\":1,\"status\":\"verified\",\"system\":\"calendar\",\"tool\":\"book_appointment\"}",
+      "hash": "3f9f286461631820643b7cb8f5c00f079009dbc615fce5b0d854642ae4770d10"
+    },
+    {
+      "content": "{\"action_id\":\"4fda1561-c042-4ca9-aa9f-353fd44626fa\",\"checker_version\":\"0.0.8\",\"client\":null,\"duplicate_of\":null,\"evidence\":{\"count\":10000000000000000,\"key\":{\"id\":91},\"price\":1.5},\"final_at\":\"2026-12-08T16:05:21.550201+00:00\",\"kind\":\"verdict\",\"prev_hash\":\"3f9f286461631820643b7cb8f5c00f079009dbc615fce5b0d854642ae4770d10\",\"replaces\":null,\"seq\":2,\"status\":\"verified\",\"system\":\"calendar\",\"tool\":\"cancel_appointment\"}",
+      "hash": "2722f600ed2ddb11d03aa0e9eea1b8402e9248c2b508c5ff9444779f972aab63"
+    },
+    {
+      "content": "{\"action_id\":\"4feacc08-71f8-4c22-ab6a-2c5ba8d9e2d5\",\"checker_version\":\"0.0.8\",\"client\":null,\"duplicate_of\":null,\"evidence\":{\"diff\":{\"time\":{\"expected\":\"14:00\",\"got\":\"15:00\"}},\"key\":{\"id\":77}},\"final_at\":\"2026-12-08T16:05:22.542388+00:00\",\"kind\":\"verdict\",\"prev_hash\":\"2722f600ed2ddb11d03aa0e9eea1b8402e9248c2b508c5ff9444779f972aab63\",\"replaces\":null,\"seq\":3,\"status\":\"mismatch\",\"system\":\"calendar\",\"tool\":\"move_appointment\"}",
+      "hash": "8d4401951fd74677457e652827c113782e107442398b08584ba7cc9cd2a5bee0"
+    }
+  ]
+}

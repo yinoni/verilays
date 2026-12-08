@@ -1,4 +1,5 @@
 import importlib
+import json
 import logging
 import os
 import shutil
@@ -10,6 +11,7 @@ from pathlib import Path
 import click
 
 import verilays
+from verilays.chain import ProofError, build_proof, verify as verify_proof
 from verilays.mcp import serve
 from verilays.report import report as build_report
 from verilays.worker import retry_check_errors, run_every, run_once
@@ -85,6 +87,39 @@ def report():
     if "VERILAYS_DSN" not in os.environ:
         raise click.ClickException("no DSN: set VERILAYS_DSN to the action store's URL")
     click.echo(build_report(os.environ["VERILAYS_DSN"]))
+
+
+@main.command()
+@env_file_option
+@click.argument("action_id")
+@click.option("--out", type=click.Path(dir_okay=False, path_type=Path), help="Default: proof-<action_id>.json")
+def proof(action_id, out):
+    """Write the proof of one action's sealed verdict, to hand to whoever asks about it."""
+    if "VERILAYS_DSN" not in os.environ:
+        raise click.ClickException("no DSN: set VERILAYS_DSN to the action store's URL")
+    try:
+        built = build_proof(os.environ["VERILAYS_DSN"], action_id)
+    except ProofError as e:
+        raise click.ClickException(str(e))
+    out = out or Path(f"proof-{built['action_id']}.json")
+    out.write_text(json.dumps(built, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    click.echo(f"wrote {out}\nHead: {built['entries'][-1]['hash']}")
+
+
+@main.command()
+@click.argument("proof_file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--head", help="A fingerprint you received earlier: also check this verdict is sealed under it.")
+def verify(proof_file, head):
+    """Check a proof file. Needs no database, network or settings."""
+    try:
+        built = json.loads(proof_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise click.ClickException(f"{proof_file} isn't a proof file: it can't be read as JSON")
+    try:
+        click.echo(verify_proof(built, head))
+    except ProofError as e:
+        click.echo(f"NOT VERIFIED: {e}")
+        sys.exit(1)
 
 
 @main.command("mcp")

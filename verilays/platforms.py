@@ -20,6 +20,7 @@ STATUS_SENTENCES = {
     "missing": "Missing: we didn't find the record in the system, even after checking past the deadline",
     "ambiguous": "Ambiguous: the record matched at first, then changed after it was verified",
     "expired": "Expired: the check kept failing until the deadline, so we couldn't tell",
+    "failed": "Failed: the tool raised an error, so there was nothing to check",
 }
 
 
