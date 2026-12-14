@@ -117,6 +117,7 @@ def skill(claude):
 
 
 @main.command()
+@env_file_option
 @click.option("--actions", "actions_path", type=click.Path(exists=True, dir_okay=False),
               help="Past calls: CSV/Excel, or a Retell / Vapi / Langfuse JSON export.")
 @click.option("--from", "platform", type=click.Choice(["retell", "vapi", "langfuse"]),

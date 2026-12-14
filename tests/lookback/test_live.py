@@ -151,3 +151,17 @@ def test_a_tool_checked_from_a_file_still_needs_records(table, tmp_path):
     result = lookback(tmp_path, SETUP.replace("    system: postgres\n", ""))
 
     assert result.exit_code == 2
+
+
+def test_the_database_url_can_come_from_an_env_file(table, tmp_path, monkeypatch):
+    monkeypatch.delenv("VERILAYS_POSTGRES")
+    (tmp_path / "live.env").write_text(f"VERILAYS_POSTGRES={DSN}\n")
+    (tmp_path / "actions.csv").write_text(ACTIONS)
+    (tmp_path / "setup.yaml").write_text(SETUP)
+
+    result = CliRunner().invoke(main, ["lookback", "--env-file", str(tmp_path / "live.env"),
+                                       "--actions", str(tmp_path / "actions.csv"),
+                                       "--setup", str(tmp_path / "setup.yaml")])
+
+    assert result.exit_code == 0, result.output
+    assert "not checked" not in result.stderr
