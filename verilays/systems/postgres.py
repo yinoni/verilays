@@ -112,6 +112,45 @@ class Postgres(System):
                                    check.fields_to_compare, check.exists, check.expected)
         return check_row(params, result, row)
 
+    def input_changed(self, client, fresh, arguments):
+        """Which of fresh.fields differ in the source row now from the tool's arguments: for fresh=Input(...).
+
+        {"rows": n, "changed": [columns]}. Postgres does the comparing, as in pg_row_matches, so only
+        True/False comes back, never a value from the row.
+        """
+        [(key_column, key_argument)] = fresh.key.items()
+        columns = list(fresh.fields)
+        query = sql.SQL("SELECT {cols} FROM {table} WHERE {key} = %s LIMIT 2").format(
+            cols=sql.SQL(", ").join(
+                sql.SQL("{c} IS NOT DISTINCT FROM %s AS {m}").format(c=sql.Identifier(c), m=sql.Identifier(f"same_{i}"))
+                for i, c in enumerate(columns)),
+            table=sql.Identifier(fresh.table),
+            key=sql.Identifier(key_column),
+        )
+        values = [arguments[fresh.fields[c]] for c in columns]
+        rows = client.cursor(row_factory=dict_row).execute(query, [*values, arguments[key_argument]]).fetchall()
+        if len(rows) != 1:
+            return {"rows": len(rows)}
+        return {"rows": 1, "changed": [c for i, c in enumerate(columns) if not rows[0][f"same_{i}"]]}
+
+    def rows_fingerprint(self, client, read, arguments):
+        """The rows read.where selects now, as {"rows": n, "hash": md5 of them, None when there are none}.
+
+        Postgres builds the hash, so no row leaves the database: two fingerprints differ when a selected
+        row appeared, went or changed in a counted column. Rows are hashed in a fixed order.
+        """
+        columns = sql.SQL("*") if read.fields is None else sql.SQL(", ").join(map(sql.Identifier, read.fields))
+        query = sql.SQL(
+            "SELECT count(*) AS rows, md5(string_agg(r::text, E'\\n' ORDER BY r::text)) AS hash"
+            " FROM (SELECT {cols} FROM {table} WHERE {where}) r").format(
+            cols=columns,
+            table=sql.Identifier(read.table),
+            where=sql.SQL(" AND ").join(
+                sql.SQL("{} IS NOT DISTINCT FROM %s").format(sql.Identifier(c)) for c in read.where),
+        )
+        found = client.cursor(row_factory=dict_row).execute(query, list(read.values(arguments))).fetchone()
+        return {"rows": found["rows"], "hash": found["hash"]}
+
     def is_down(self, error):
         # Timed out or lost the connection. A wrong table (ProgrammingError) only fails its own row.
         return isinstance(error, psycopg.OperationalError)
