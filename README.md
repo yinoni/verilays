@@ -19,7 +19,7 @@ docker compose run --build --rm demo
 pip install verilays
 ```
 
-[Run it on your servers](#run-it-on-your-servers) · [Use it on your agent](#use-it-on-your-agent) · [Check your agent's last 7 days](#check-your-agents-last-7-days) · [How it works](#how-it-works) · [Statuses](#statuses) · [What's next](#whats-next) · [Demo](#demo)
+[Stop the agent before it says done](#stop-the-agent-before-it-says-done) · [Run it on your servers](#run-it-on-your-servers) · [Use it on your agent](#use-it-on-your-agent) · [Check your agent's last 7 days](#check-your-agents-last-7-days) · [How it works](#how-it-works) · [Statuses](#statuses) · [What's next](#whats-next) · [Demo](#demo)
 
 Your agent tells a customer "you're booked for Tuesday at 10:00". The tool returned success, the trace looks fine, and nothing reached the database. Or it landed at 11:00. Or it landed twice. Verilays records what each tool claimed, reads the record back from your own database, and tells you which of these happened.
 
@@ -36,6 +36,55 @@ e54edf4d  missing      room=noop start_time=10:00  not found after 0:00:40
 ```
 
 That's real output from the [demo](#demo).
+
+## Stop the agent before it says done
+
+Suppose a customer asks for 10:00 and the booking tool returns success, but the database says 11:00. With `check_now=True`, Verilays spends up to 2 seconds checking the write in the agent's process. Before the next model call, the agent can see this note and avoid promising the wrong time.
+
+```
+[Verilays, automatic check, not from the user]
+create_booking (id 42): looks wrong, not final: start_time expected "10:00", differs
+```
+
+The note shows the expected time and leaves out the value read back. The other outcomes are `confirmed` and `not confirmed yet`. A slow write can still succeed. The worker keeps checking independently, and a person gets a [configured webhook alert](#alerts-to-a-webhook) only when a reportable problem is final.
+
+After [setting up Verilays](#use-it-on-your-agent), give the agent read access to the checked system too (`VERILAYS_POSTGRES` here). Add `check_now=True` to the existing decorator. Keep your booking code and return value unchanged.
+
+```python
+import verilays
+
+@verilays.action.postgres(table="bookings", lookup_field="id",
+                          fields_to_compare=["room", "start_time"], check_now=True)
+def create_booking(room: int, start_time: str) -> dict:
+    """Book a room at the requested time."""
+    return {"id": insert_booking(room, start_time)}
+```
+
+Choose one way to collect the results. Without a collector, Verilays warns and skips the immediate check.
+
+**LangChain** (`pip install "verilays[langgraph]"`). The middleware collects outcomes and adds the note for you.
+
+```python
+from langchain.agents import create_agent
+
+agent = create_agent(model, tools=[create_booking], middleware=[verilays.langgraph.Summary()])
+```
+
+**Your own loop**. Start a fresh collection per request. After running the tools, add the note to the conversation before calling the model again.
+
+```python
+verilays.start_run()
+while True:
+    response = call_model(messages)
+    messages.append(response)
+    if not response.tool_calls:
+        break
+    messages.extend(run_tools(response.tool_calls))
+    if note := verilays.summary():
+        messages.append({"role": "user", "content": note})
+```
+
+`summary()` clears the collected outcomes and returns `None` when there are none. For a hand-built LangGraph graph, call `verilays.start_run()` just before each `graph.invoke(...)` and put `verilays.langgraph.summary_node` between the tools and the model. This node requires `verilays[langgraph]`.
 
 ## Run it on your servers
 

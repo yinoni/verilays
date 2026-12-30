@@ -21,7 +21,7 @@ Your job is to wire it into the person's agent and prove that one action comes b
 2. **Ask before you change their code.** Show the person the list of tools you plan to wrap and the check for each, and wait for their yes.
 3. **Never trigger a real action to test it.** Call a tool only in a development or test environment, with test data, and only after the person says which one.
 4. **Never ask for credentials in chat.** Database URLs go in environment variables or a `.env` file the person fills in.
-5. **Only add the decorator. Never change a tool's code to fit Verilays.** Not its body, its arguments, its return value or its name, and don't split it into smaller functions. The only lines you add are the import, `verilays.init(...)`, and one decorator line per checked function. If a tool can't be checked as it's written, leave it unchecked and tell the person why.
+5. **Only add the decorator. Never change a tool's code to fit Verilays.** Not its body, its arguments, its return value or its name, and don't split it into smaller functions. Outside the tool, add the import, `verilays.init(...)` and the note delivery in step 4b as agreed in the plan. If a tool can't be checked as it's written, leave it unchecked and tell the person why.
 
 ## Workflow
 
@@ -45,7 +45,7 @@ The SDK is Python. If the tools are written in another language, tell the person
 - **It books a hotel room in Mews** (a reservation): read [references/mews.md](references/mews.md).
 - **It writes anywhere else** (a calendar, a booking or CRM API, another database): read [references/other-systems.md](references/other-systems.md).
 
-Show the person the plan before editing: each tool, where it writes, and the check you'll add.
+Show the person the plan before editing: each tool, where it writes, the check you'll add, and `check_now=True` with note delivery (step 4b) for tools whose results the agent confirms to customers.
 
 ### 3. Install and initialise
 
@@ -69,14 +69,16 @@ Show the person the plan before editing: each tool, where it writes, and the che
 - A LangGraph node takes the graph's state: use `verilays.langgraph.postgres(...)`, `verilays.langgraph.mysql(...)`, `verilays.langgraph.mongodb(...)`, `verilays.langgraph.stripe(...)`, `verilays.langgraph.mews(...)` or `verilays.langgraph(...)` in place of `verilays.action...`, with `fields_to_compare` naming keys of the state.
 - When you're done, the diff of every tool file is decorator lines only (plus the import).
 
-### 4b. Optional: tell the agent right away
+### 4b. Tell the agent right away
 
-The worker's verdict comes later. To let the agent hear "this looks wrong" in the same run, and correct itself, ask the person if they want it. Then:
+Include `check_now=True` and note delivery by default for every tool whose result the agent confirms to a customer. Ask before skipping it, for example if a write is always queued or the agent must not have read access. Get approval for the whole plan in step 2.
 
-- Add `check_now=True` to the tool's decorator. The tool's check also runs right after it returns. Its return value doesn't change.
-- **LangChain `create_agent`:** add `middleware=[verilays.langgraph.Summary()]`, and install `verilays[langgraph]`. That's all: before each model call, it adds a note such as `book (id 42): looks wrong, not final: room expected 4, differs`.
-- **A hand-built LangGraph graph, or the person's own agent loop:** call `verilays.start_run()` right before each `graph.invoke(...)` or before the loop, in the code that handles the request. Not once at startup, and not inside the graph: a list created there doesn't reach the tools. Then add the note before each model call: `verilays.langgraph.summary_node` as a node between the tools and the model, or `note = verilays.summary()` in the loop.
-- The check runs in the agent's process, so it needs the database URL there too. A tool with `env_var=` (such as `env_var="DATABASE_URL"`) already has it: the check reads the variable the agent connects with, and nothing needs adding. Otherwise, set `VERILAYS_POSTGRES`, `VERILAYS_MYSQL` or `VERILAYS_MONGODB` (or `_<INSTANCE>` for `instance=`) in the agent's environment too.
+The immediate check has a 2-second budget per tool. The model sees `confirmed`, `looks wrong, not final` or `not confirmed yet` on its next call. A person gets a configured webhook alert only when the worker reaches a final, reportable verdict. Keep the worker running.
+
+- Add `check_now=True` to the decorator. The tool returns its usual result. Without a collector, the immediate check is skipped.
+- **LangChain `create_agent`** uses `middleware=[verilays.langgraph.Summary()]` from `verilays[langgraph]`. It collects outcomes and adds a note such as `book (id 42): looks wrong, not final: room expected 4, differs`. The diff omits the observed value.
+- **Custom loop or graph**. Call `verilays.start_run()` per request before the loop or `graph.invoke(...)`, outside any graph node. In a loop, append the note from `verilays.summary()` before each model call if it returns one. In a hand-built graph, put `verilays.langgraph.summary_node` from `verilays[langgraph]` between tools and model.
+- The agent process needs read access too. If the decorator uses `env_var=`, make sure that variable is set there. Otherwise use the checked system's variable, such as `VERILAYS_POSTGRES`, `VERILAYS_MYSQL` or `VERILAYS_MONGODB`, with the `_<INSTANCE>` suffix for `instance=`.
 
 ### 5. Run the worker
 
@@ -119,6 +121,7 @@ Don't call the setup done until one action shows `verified`.
 Tell the person:
 
 - which tools are checked, and how, including tools whose writes are checked one by one;
+- which tools check right away (`check_now=True`) so the agent hears before replying, and any customer-facing tool where it was skipped and why;
 - any relative update that is checked only for its result, not its change;
 - any tool or write left unchecked because checking it would mean changing its code;
 - where the worker runs (inside the agent or separately), and how to run it in production;
