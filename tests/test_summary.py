@@ -50,3 +50,12 @@ def test_an_outcome_it_cant_read_is_left_out_and_the_rest_still_sent(run):
     assert "book" in note
     assert "broken" not in note
     assert run == []
+
+
+def test_not_confirmed_yet_tells_the_llm_not_to_redo_the_write(run):
+    run.append({"tool": "book", "status": "not_confirmed_yet", "evidence": {"key": {"id": 42}}})
+
+    note = verilays.summary()
+
+    assert "book (id 42): not confirmed yet" in note
+    assert "don't redo the write" in note

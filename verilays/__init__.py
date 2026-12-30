@@ -239,7 +239,10 @@ def start_run() -> None:
     _checks.set([])
 
 
-_STATUS_TEXT = {"confirmed": "confirmed", "not_confirmed_yet": "not confirmed yet",
+# not_confirmed_yet usually means the write is slow to show up, so the LLM must not redo it.
+_STATUS_TEXT = {"confirmed": "confirmed",
+                "not_confirmed_yet": "not confirmed yet. This is an internal check, not an error: carry on and "
+                                     "don't redo the write. Reading the record back is optional",
                 "looks_wrong": "looks wrong, not final"}
 
 
